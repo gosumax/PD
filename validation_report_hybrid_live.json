@@ -1,0 +1,2066 @@
+{
+  "summary": {
+    "total_frames": 29,
+    "parser_errors": 0,
+    "missing_fields_total": 0,
+    "mismatches_total": 410,
+    "full_match_95pct": 0,
+    "partial_match_50_95pct": 0,
+    "failed_under_50pct": 29,
+    "overall_accuracy": 26.3
+  },
+  "validation_mode": "vision_first_then_classic",
+  "vision": {
+    "enabled": true,
+    "available": true,
+    "mode": "vision_first_then_classic",
+    "model": "gpt-4.1-mini",
+    "total_calls": 53,
+    "calls_by_zone": {
+      "chat": 1,
+      "pot": 1,
+      "players_left": 1,
+      "nick": 42,
+      "stack": 8
+    },
+    "failed_calls": 1,
+    "cache_hits": 63,
+    "cache_hits_by_zone": {
+      "nick": 63
+    },
+    "skipped_by_diff": 127,
+    "skipped_by_interval": 308,
+    "skipped_by_mode": 0,
+    "skipped_by_disabled_zone": 0,
+    "skipped_by_zone": {
+      "chat": 28,
+      "pot": 28,
+      "players_left": 28,
+      "nick": 127,
+      "stack": 224
+    },
+    "estimated_input_tokens": 6895,
+    "estimated_output_tokens": 479,
+    "estimated_cost_total": 0.007049,
+    "estimated_cost_by_zone": {
+      "chat": 0.00056,
+      "pot": 0.000137,
+      "players_left": 0.000136,
+      "nick": 0.005094,
+      "stack": 0.001132
+    }
+  },
+  "field_group_accuracy": {
+    "players_left": {
+      "accuracy": 0.0,
+      "matched": 0,
+      "mismatched": 29,
+      "missing": 0,
+      "total": 29
+    },
+    "seats[*].nick": {
+      "accuracy": 0.6,
+      "matched": 1,
+      "mismatched": 175,
+      "missing": 0,
+      "total": 176
+    },
+    "seats[*].stack_chips": {
+      "accuracy": 0.0,
+      "matched": 0,
+      "mismatched": 8,
+      "missing": 0,
+      "total": 8
+    },
+    "seats[*].stack_bb": {
+      "accuracy": 0.0,
+      "matched": 0,
+      "mismatched": 167,
+      "missing": 0,
+      "total": 167
+    },
+    "pot_bb": {
+      "accuracy": 0.0,
+      "matched": 0,
+      "mismatched": 28,
+      "missing": 0,
+      "total": 28
+    },
+    "pot_chips": {
+      "accuracy": 0.0,
+      "matched": 0,
+      "mismatched": 1,
+      "missing": 0,
+      "total": 1
+    }
+  },
+  "field_accuracy": {
+    "table_size_max": {
+      "accuracy": 100.0,
+      "matched": 29,
+      "mismatched": 0,
+      "missing": 0,
+      "total": 29
+    },
+    "paid_places": {
+      "accuracy": 100.0,
+      "matched": 29,
+      "mismatched": 0,
+      "missing": 0,
+      "total": 29
+    },
+    "stage_code": {
+      "accuracy": 100.0,
+      "matched": 29,
+      "mismatched": 0,
+      "missing": 0,
+      "total": 29
+    },
+    "stage_color_code": {
+      "accuracy": 100.0,
+      "matched": 29,
+      "mismatched": 0,
+      "missing": 0,
+      "total": 29
+    },
+    "shown_cards_count": {
+      "accuracy": 100.0,
+      "matched": 29,
+      "mismatched": 0,
+      "missing": 0,
+      "total": 29
+    },
+    "seats[6].nick": {
+      "accuracy": 3.4,
+      "matched": 1,
+      "mismatched": 28,
+      "missing": 0,
+      "total": 29
+    },
+    "players_left": {
+      "accuracy": 0.0,
+      "matched": 0,
+      "mismatched": 29,
+      "missing": 0,
+      "total": 29
+    },
+    "pot_bb": {
+      "accuracy": 0.0,
+      "matched": 0,
+      "mismatched": 28,
+      "missing": 0,
+      "total": 28
+    },
+    "seats[1].nick": {
+      "accuracy": 0.0,
+      "matched": 0,
+      "mismatched": 29,
+      "missing": 0,
+      "total": 29
+    },
+    "seats[1].stack_bb": {
+      "accuracy": 0.0,
+      "matched": 0,
+      "mismatched": 28,
+      "missing": 0,
+      "total": 28
+    },
+    "seats[2].nick": {
+      "accuracy": 0.0,
+      "matched": 0,
+      "mismatched": 29,
+      "missing": 0,
+      "total": 29
+    },
+    "seats[2].stack_bb": {
+      "accuracy": 0.0,
+      "matched": 0,
+      "mismatched": 28,
+      "missing": 0,
+      "total": 28
+    },
+    "seats[3].nick": {
+      "accuracy": 0.0,
+      "matched": 0,
+      "mismatched": 29,
+      "missing": 0,
+      "total": 29
+    },
+    "seats[3].stack_bb": {
+      "accuracy": 0.0,
+      "matched": 0,
+      "mismatched": 28,
+      "missing": 0,
+      "total": 28
+    },
+    "seats[4].nick": {
+      "accuracy": 0.0,
+      "matched": 0,
+      "mismatched": 29,
+      "missing": 0,
+      "total": 29
+    },
+    "seats[4].stack_bb": {
+      "accuracy": 0.0,
+      "matched": 0,
+      "mismatched": 28,
+      "missing": 0,
+      "total": 28
+    },
+    "seats[5].nick": {
+      "accuracy": 0.0,
+      "matched": 0,
+      "mismatched": 29,
+      "missing": 0,
+      "total": 29
+    },
+    "seats[5].stack_bb": {
+      "accuracy": 0.0,
+      "matched": 0,
+      "mismatched": 28,
+      "missing": 0,
+      "total": 28
+    },
+    "seats[6].stack_bb": {
+      "accuracy": 0.0,
+      "matched": 0,
+      "mismatched": 27,
+      "missing": 0,
+      "total": 27
+    },
+    "seats[2].has_dealer_button": {
+      "accuracy": 0.0,
+      "matched": 0,
+      "mismatched": 1,
+      "missing": 0,
+      "total": 1
+    },
+    "seats[3].has_dealer_button": {
+      "accuracy": 0.0,
+      "matched": 0,
+      "mismatched": 1,
+      "missing": 0,
+      "total": 1
+    },
+    "pot_chips": {
+      "accuracy": 0.0,
+      "matched": 0,
+      "mismatched": 1,
+      "missing": 0,
+      "total": 1
+    },
+    "seats[1].stack_chips": {
+      "accuracy": 0.0,
+      "matched": 0,
+      "mismatched": 1,
+      "missing": 0,
+      "total": 1
+    },
+    "seats[2].stack_chips": {
+      "accuracy": 0.0,
+      "matched": 0,
+      "mismatched": 1,
+      "missing": 0,
+      "total": 1
+    },
+    "seats[3].stack_chips": {
+      "accuracy": 0.0,
+      "matched": 0,
+      "mismatched": 1,
+      "missing": 0,
+      "total": 1
+    },
+    "seats[4].stack_chips": {
+      "accuracy": 0.0,
+      "matched": 0,
+      "mismatched": 1,
+      "missing": 0,
+      "total": 1
+    },
+    "seats[5].stack_chips": {
+      "accuracy": 0.0,
+      "matched": 0,
+      "mismatched": 1,
+      "missing": 0,
+      "total": 1
+    },
+    "seats[6].stack_chips": {
+      "accuracy": 0.0,
+      "matched": 0,
+      "mismatched": 1,
+      "missing": 0,
+      "total": 1
+    },
+    "seats[7].nick": {
+      "accuracy": 0.0,
+      "matched": 0,
+      "mismatched": 1,
+      "missing": 0,
+      "total": 1
+    },
+    "seats[7].stack_chips": {
+      "accuracy": 0.0,
+      "matched": 0,
+      "mismatched": 1,
+      "missing": 0,
+      "total": 1
+    },
+    "seats[8].nick": {
+      "accuracy": 0.0,
+      "matched": 0,
+      "mismatched": 1,
+      "missing": 0,
+      "total": 1
+    },
+    "seats[8].stack_chips": {
+      "accuracy": 0.0,
+      "matched": 0,
+      "mismatched": 1,
+      "missing": 0,
+      "total": 1
+    }
+  },
+  "roi_debug_evidence_path": "validation_roi_evidence.json",
+  "frame_results": [
+    {
+      "frame": "preflop_early_01.png",
+      "accuracy": 26.3,
+      "matched_count": 5,
+      "mismatched_count": 14,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "players_left",
+          "expected": 76,
+          "actual": 28
+        },
+        {
+          "field": "pot_bb",
+          "expected": 2.25,
+          "actual": 10.0
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "cktrom67",
+          "actual": "KUKUCZKA"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 45.58,
+          "actual": null
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "Bozkurt"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 18.68,
+          "actual": null
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": "amaNEKO25"
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 19.82,
+          "actual": null
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "juventus90",
+          "actual": "Ironman"
+        },
+        {
+          "field": "seats[4].stack_bb",
+          "expected": 24.11,
+          "actual": null
+        }
+      ]
+    },
+    {
+      "frame": "preflop_early_02.png",
+      "accuracy": 26.3,
+      "matched_count": 5,
+      "mismatched_count": 14,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "players_left",
+          "expected": 76,
+          "actual": 28
+        },
+        {
+          "field": "pot_bb",
+          "expected": 2.5,
+          "actual": 10.0
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "cktrom67",
+          "actual": "KUKUCZKA"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 45.58,
+          "actual": null
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "Bozkurt"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 18.68,
+          "actual": null
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": "amaNEKO25"
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 19.82,
+          "actual": null
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "juventus90",
+          "actual": "Muse"
+        },
+        {
+          "field": "seats[4].stack_bb",
+          "expected": 24.11,
+          "actual": null
+        }
+      ]
+    },
+    {
+      "frame": "preflop_early_03.png",
+      "accuracy": 26.3,
+      "matched_count": 5,
+      "mismatched_count": 14,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "players_left",
+          "expected": 76,
+          "actual": 28
+        },
+        {
+          "field": "pot_bb",
+          "expected": 2.75,
+          "actual": 10.0
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "cktrom67",
+          "actual": "KUKUCZKA"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 45.58,
+          "actual": null
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "Bozkurt"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 18.68,
+          "actual": null
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": "amaNEKO25"
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 19.82,
+          "actual": null
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "juventus90",
+          "actual": "Muse"
+        },
+        {
+          "field": "seats[4].stack_bb",
+          "expected": 24.11,
+          "actual": null
+        }
+      ]
+    },
+    {
+      "frame": "preflop_early_04.png",
+      "accuracy": 26.3,
+      "matched_count": 5,
+      "mismatched_count": 14,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "players_left",
+          "expected": 76,
+          "actual": 28
+        },
+        {
+          "field": "pot_bb",
+          "expected": 3.0,
+          "actual": 10.0
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "cktrom67",
+          "actual": "KUKUCZKA"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 45.58,
+          "actual": null
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "Bozkurt"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 18.68,
+          "actual": null
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": "amaNEKO25"
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 19.82,
+          "actual": null
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "juventus90",
+          "actual": "Muse"
+        },
+        {
+          "field": "seats[4].stack_bb",
+          "expected": 24.11,
+          "actual": null
+        }
+      ]
+    },
+    {
+      "frame": "preflop_action_01.png",
+      "accuracy": 26.3,
+      "matched_count": 5,
+      "mismatched_count": 14,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "players_left",
+          "expected": 76,
+          "actual": 28
+        },
+        {
+          "field": "pot_bb",
+          "expected": 3.25,
+          "actual": 10.0
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "cktrom67",
+          "actual": "KUKUCZKA"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 45.58,
+          "actual": null
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "Bozkurt"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 18.68,
+          "actual": null
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": "amaNEKO25"
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 19.82,
+          "actual": null
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "juventus90",
+          "actual": "Muse"
+        },
+        {
+          "field": "seats[4].stack_bb",
+          "expected": 24.11,
+          "actual": null
+        }
+      ]
+    },
+    {
+      "frame": "preflop_action_02.png",
+      "accuracy": 26.3,
+      "matched_count": 5,
+      "mismatched_count": 14,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "players_left",
+          "expected": 76,
+          "actual": 28
+        },
+        {
+          "field": "pot_bb",
+          "expected": 3.5,
+          "actual": 10.0
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "cktrom67",
+          "actual": "KUKUCZKA"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 45.58,
+          "actual": null
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "Bozkurt"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 18.68,
+          "actual": null
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": "amaNEKO25"
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 19.82,
+          "actual": null
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "juventus90",
+          "actual": "Muse"
+        },
+        {
+          "field": "seats[4].stack_bb",
+          "expected": 24.11,
+          "actual": null
+        }
+      ]
+    },
+    {
+      "frame": "preflop_action_03.png",
+      "accuracy": 26.3,
+      "matched_count": 5,
+      "mismatched_count": 14,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "players_left",
+          "expected": 76,
+          "actual": 28
+        },
+        {
+          "field": "pot_bb",
+          "expected": 3.75,
+          "actual": 10.0
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "cktrom67",
+          "actual": "KUKUCZKA"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 45.58,
+          "actual": null
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "Bozkurt"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 18.68,
+          "actual": null
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": "amaNEKO25"
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 19.82,
+          "actual": null
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "juventus90",
+          "actual": "Muse"
+        },
+        {
+          "field": "seats[4].stack_bb",
+          "expected": 24.11,
+          "actual": null
+        }
+      ]
+    },
+    {
+      "frame": "preflop_raise_01.png",
+      "accuracy": 26.3,
+      "matched_count": 5,
+      "mismatched_count": 14,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "players_left",
+          "expected": 76,
+          "actual": 28
+        },
+        {
+          "field": "pot_bb",
+          "expected": 3.25,
+          "actual": 10.0
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "cktrom67",
+          "actual": "KUKUCZKA"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 45.58,
+          "actual": null
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "Bozkurt"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 18.68,
+          "actual": null
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": "amaNEKO25"
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 19.82,
+          "actual": null
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "juventus90",
+          "actual": "Muse"
+        },
+        {
+          "field": "seats[4].stack_bb",
+          "expected": 24.11,
+          "actual": null
+        }
+      ]
+    },
+    {
+      "frame": "preflop_raise_02.png",
+      "accuracy": 26.3,
+      "matched_count": 5,
+      "mismatched_count": 14,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "players_left",
+          "expected": 76,
+          "actual": 28
+        },
+        {
+          "field": "pot_bb",
+          "expected": 4.0,
+          "actual": 10.0
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "cktrom67",
+          "actual": "KUKUCZKA"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 45.58,
+          "actual": null
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "Bozkurt"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 18.68,
+          "actual": null
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": "amaNEKO25"
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 19.82,
+          "actual": null
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "juventus90",
+          "actual": "JeyN"
+        },
+        {
+          "field": "seats[4].stack_bb",
+          "expected": 24.11,
+          "actual": null
+        }
+      ]
+    },
+    {
+      "frame": "preflop_call_01.png",
+      "accuracy": 26.3,
+      "matched_count": 5,
+      "mismatched_count": 14,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "players_left",
+          "expected": 76,
+          "actual": 28
+        },
+        {
+          "field": "pot_bb",
+          "expected": 3.75,
+          "actual": 10.0
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "cktrom67",
+          "actual": "KUKUCZKA"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 45.58,
+          "actual": null
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "Bozkurt"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 18.68,
+          "actual": null
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": "amaNEKO25"
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 19.82,
+          "actual": null
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "juventus90",
+          "actual": "HilaryStep6"
+        },
+        {
+          "field": "seats[4].stack_bb",
+          "expected": 24.11,
+          "actual": null
+        }
+      ]
+    },
+    {
+      "frame": "preflop_call_02.png",
+      "accuracy": 26.3,
+      "matched_count": 5,
+      "mismatched_count": 14,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "players_left",
+          "expected": 76,
+          "actual": 28
+        },
+        {
+          "field": "pot_bb",
+          "expected": 4.25,
+          "actual": 10.0
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "cktrom67",
+          "actual": "KUKUCZKA"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 45.58,
+          "actual": null
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "Bozkurt"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 18.68,
+          "actual": null
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": "amaNEKO25"
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 19.82,
+          "actual": null
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "juventus90",
+          "actual": "HilaryStep6"
+        },
+        {
+          "field": "seats[4].stack_bb",
+          "expected": 24.11,
+          "actual": null
+        }
+      ]
+    },
+    {
+      "frame": "preflop_3bet_01.png",
+      "accuracy": 26.3,
+      "matched_count": 5,
+      "mismatched_count": 14,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "players_left",
+          "expected": 76,
+          "actual": 28
+        },
+        {
+          "field": "pot_bb",
+          "expected": 3.75,
+          "actual": 10.0
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "cktrom67",
+          "actual": "KUKUCZKA"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 45.58,
+          "actual": null
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "Bozkurt"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 18.68,
+          "actual": null
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": "amaNEKO25"
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 19.82,
+          "actual": null
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "juventus90",
+          "actual": "Vista"
+        },
+        {
+          "field": "seats[4].stack_bb",
+          "expected": 24.11,
+          "actual": null
+        }
+      ]
+    },
+    {
+      "frame": "preflop_3bet_02.png",
+      "accuracy": 26.3,
+      "matched_count": 5,
+      "mismatched_count": 14,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "players_left",
+          "expected": 76,
+          "actual": 28
+        },
+        {
+          "field": "pot_bb",
+          "expected": 4.75,
+          "actual": 10.0
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "cktrom67",
+          "actual": "KUKUCZKA"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 45.58,
+          "actual": null
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "Bozkurt"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 18.68,
+          "actual": null
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": "amaNEKO25"
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 19.82,
+          "actual": null
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "juventus90",
+          "actual": "HilaryStep6"
+        },
+        {
+          "field": "seats[4].stack_bb",
+          "expected": 24.11,
+          "actual": null
+        }
+      ]
+    },
+    {
+      "frame": "preflop_limp_01.png",
+      "accuracy": 25.0,
+      "matched_count": 5,
+      "mismatched_count": 15,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "players_left",
+          "expected": 76,
+          "actual": 28
+        },
+        {
+          "field": "pot_bb",
+          "expected": 4.75,
+          "actual": 10.0
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "cktrom67",
+          "actual": "KUKUCZKA"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 45.58,
+          "actual": null
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "Bozkurt"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 18.68,
+          "actual": null
+        },
+        {
+          "field": "seats[2].has_dealer_button",
+          "expected": true,
+          "actual": null
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": "amaNEKO25"
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 19.82,
+          "actual": null
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "juventus90",
+          "actual": "Vista"
+        }
+      ]
+    },
+    {
+      "frame": "flop_action_01.png",
+      "accuracy": 26.3,
+      "matched_count": 5,
+      "mismatched_count": 14,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "players_left",
+          "expected": 76,
+          "actual": 28
+        },
+        {
+          "field": "pot_bb",
+          "expected": 5.0,
+          "actual": 10.0
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "cktrom67",
+          "actual": "KUKUCZKA"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 45.58,
+          "actual": null
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "Bozkurt"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 18.68,
+          "actual": null
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": "amaNEKO25"
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 19.82,
+          "actual": null
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "juventus90",
+          "actual": "Vista"
+        },
+        {
+          "field": "seats[4].stack_bb",
+          "expected": 24.11,
+          "actual": null
+        }
+      ]
+    },
+    {
+      "frame": "flop_action_02.png",
+      "accuracy": 26.3,
+      "matched_count": 5,
+      "mismatched_count": 14,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "players_left",
+          "expected": 75,
+          "actual": 28
+        },
+        {
+          "field": "pot_bb",
+          "expected": 4.5,
+          "actual": 10.0
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "cktrom67",
+          "actual": "KUKUCZKA"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 45.58,
+          "actual": null
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "Bozkurt"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 18.68,
+          "actual": null
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": "amaNEKO25"
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 19.82,
+          "actual": null
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "juventus90",
+          "actual": "Logan"
+        },
+        {
+          "field": "seats[4].stack_bb",
+          "expected": 24.11,
+          "actual": null
+        }
+      ]
+    },
+    {
+      "frame": "flop_action_03.png",
+      "accuracy": 26.3,
+      "matched_count": 5,
+      "mismatched_count": 14,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "players_left",
+          "expected": 75,
+          "actual": 28
+        },
+        {
+          "field": "pot_bb",
+          "expected": 4.75,
+          "actual": 10.0
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "cktrom67",
+          "actual": "KUKUCZKA"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 45.58,
+          "actual": null
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "JRAKEN-13"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 18.68,
+          "actual": null
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": "amaNEKO25"
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 19.82,
+          "actual": null
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "juventus90",
+          "actual": "Logan"
+        },
+        {
+          "field": "seats[4].stack_bb",
+          "expected": 24.11,
+          "actual": null
+        }
+      ]
+    },
+    {
+      "frame": "stage_change_01.png",
+      "accuracy": 26.3,
+      "matched_count": 5,
+      "mismatched_count": 14,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "players_left",
+          "expected": 76,
+          "actual": 28
+        },
+        {
+          "field": "pot_bb",
+          "expected": 3.75,
+          "actual": 10.0
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "cktrom67",
+          "actual": "KUKUCZKA"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 45.58,
+          "actual": null
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "MZF"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 18.68,
+          "actual": null
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": null
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 19.82,
+          "actual": null
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "juventus90",
+          "actual": "NIGRA"
+        },
+        {
+          "field": "seats[4].stack_bb",
+          "expected": 24.11,
+          "actual": null
+        }
+      ]
+    },
+    {
+      "frame": "stage_change_02.png",
+      "accuracy": 26.3,
+      "matched_count": 5,
+      "mismatched_count": 14,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "players_left",
+          "expected": 76,
+          "actual": 28
+        },
+        {
+          "field": "pot_bb",
+          "expected": 4.0,
+          "actual": 10.0
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "cktrom67",
+          "actual": "KUKUCZKA"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 45.58,
+          "actual": null
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "MZF"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 18.68,
+          "actual": null
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": "SpaceSoldier"
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 19.82,
+          "actual": null
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "juventus90",
+          "actual": "Logan"
+        },
+        {
+          "field": "seats[4].stack_bb",
+          "expected": 24.11,
+          "actual": null
+        }
+      ]
+    },
+    {
+      "frame": "turn_action_01.png",
+      "accuracy": 27.8,
+      "matched_count": 5,
+      "mismatched_count": 13,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "players_left",
+          "expected": 75,
+          "actual": 28
+        },
+        {
+          "field": "pot_bb",
+          "expected": 2.22,
+          "actual": 10.0
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "samura1dog",
+          "actual": "KUKUCZKA"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 82.12,
+          "actual": null
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "MZF"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 14.82,
+          "actual": null
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": "TinWoW"
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 15.33,
+          "actual": null
+        },
+        {
+          "field": "seats[3].has_dealer_button",
+          "expected": true,
+          "actual": null
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "juventus90",
+          "actual": "Logan"
+        }
+      ]
+    },
+    {
+      "frame": "turn_action_02.png",
+      "accuracy": 26.3,
+      "matched_count": 5,
+      "mismatched_count": 14,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "players_left",
+          "expected": 73,
+          "actual": 28
+        },
+        {
+          "field": "pot_bb",
+          "expected": 5.44,
+          "actual": 10.0
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "cktrom67",
+          "actual": "KUKUCZKA"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 36.35,
+          "actual": null
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "MZF"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 14.82,
+          "actual": null
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": "TinWoW"
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 13.22,
+          "actual": null
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "juventus90",
+          "actual": "Logan"
+        },
+        {
+          "field": "seats[4].stack_bb",
+          "expected": 18.67,
+          "actual": null
+        }
+      ]
+    },
+    {
+      "frame": "late_stage_01.png",
+      "accuracy": 26.3,
+      "matched_count": 5,
+      "mismatched_count": 14,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "players_left",
+          "expected": 73,
+          "actual": 28
+        },
+        {
+          "field": "pot_bb",
+          "expected": 5.5,
+          "actual": 10.0
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "cktrom67",
+          "actual": "KUKUCZKA"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 36.35,
+          "actual": null
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "MZF"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 14.82,
+          "actual": null
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": "KING"
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 13.22,
+          "actual": null
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "juventus90",
+          "actual": "Logan"
+        },
+        {
+          "field": "seats[4].stack_bb",
+          "expected": 18.67,
+          "actual": null
+        }
+      ]
+    },
+    {
+      "frame": "late_stage_02.png",
+      "accuracy": 26.3,
+      "matched_count": 5,
+      "mismatched_count": 14,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "players_left",
+          "expected": 73,
+          "actual": 28
+        },
+        {
+          "field": "pot_bb",
+          "expected": 5.75,
+          "actual": 10.0
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "cktrom67",
+          "actual": "KUKUCZKA"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 36.35,
+          "actual": null
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "MZF"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 14.82,
+          "actual": null
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": "KING"
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 13.22,
+          "actual": null
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "juventus90",
+          "actual": "Logan"
+        },
+        {
+          "field": "seats[4].stack_bb",
+          "expected": 18.67,
+          "actual": null
+        }
+      ]
+    },
+    {
+      "frame": "late_stage_03.png",
+      "accuracy": 26.3,
+      "matched_count": 5,
+      "mismatched_count": 14,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "players_left",
+          "expected": 73,
+          "actual": 28
+        },
+        {
+          "field": "pot_bb",
+          "expected": 6.0,
+          "actual": 10.0
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "cktrom67",
+          "actual": "KUKUCZKA"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 36.35,
+          "actual": null
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "MZF"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 14.82,
+          "actual": null
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": "KING"
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 13.22,
+          "actual": null
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "juventus90",
+          "actual": "TWC"
+        },
+        {
+          "field": "seats[4].stack_bb",
+          "expected": 18.67,
+          "actual": null
+        }
+      ]
+    },
+    {
+      "frame": "late_stage_04.png",
+      "accuracy": 26.3,
+      "matched_count": 5,
+      "mismatched_count": 14,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "players_left",
+          "expected": 73,
+          "actual": 28
+        },
+        {
+          "field": "pot_bb",
+          "expected": 6.25,
+          "actual": 10.0
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "cktrom67",
+          "actual": "KUKUCZKA"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 36.35,
+          "actual": null
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "MZF"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 14.82,
+          "actual": null
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": "KING"
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 13.22,
+          "actual": null
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "juventus90",
+          "actual": "DiamondPro"
+        },
+        {
+          "field": "seats[4].stack_bb",
+          "expected": 18.67,
+          "actual": null
+        }
+      ]
+    },
+    {
+      "frame": "late_stage_05.png",
+      "accuracy": 26.3,
+      "matched_count": 5,
+      "mismatched_count": 14,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "players_left",
+          "expected": 73,
+          "actual": 28
+        },
+        {
+          "field": "pot_bb",
+          "expected": 6.5,
+          "actual": 10.0
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "cktrom67",
+          "actual": "KUKUCZKA"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 36.35,
+          "actual": null
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "MZF"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 14.82,
+          "actual": null
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": "KING"
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 13.22,
+          "actual": null
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "juventus90",
+          "actual": "Sparky"
+        },
+        {
+          "field": "seats[4].stack_bb",
+          "expected": 18.67,
+          "actual": null
+        }
+      ]
+    },
+    {
+      "frame": "late_stage_06.png",
+      "accuracy": 26.3,
+      "matched_count": 5,
+      "mismatched_count": 14,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "players_left",
+          "expected": 73,
+          "actual": 28
+        },
+        {
+          "field": "pot_bb",
+          "expected": 6.75,
+          "actual": 10.0
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "cktrom67",
+          "actual": "KUKUCZKA"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 36.35,
+          "actual": null
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "MZF"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 14.82,
+          "actual": null
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": "KING"
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 13.22,
+          "actual": null
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "juventus90",
+          "actual": "Sparky"
+        },
+        {
+          "field": "seats[4].stack_bb",
+          "expected": 18.67,
+          "actual": null
+        }
+      ]
+    },
+    {
+      "frame": "late_stage_07.png",
+      "accuracy": 26.3,
+      "matched_count": 5,
+      "mismatched_count": 14,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "players_left",
+          "expected": 73,
+          "actual": 28
+        },
+        {
+          "field": "pot_bb",
+          "expected": 5.44,
+          "actual": 10.0
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "cktrom67",
+          "actual": "KUKUCZKA"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 36.35,
+          "actual": null
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "MZF"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 14.82,
+          "actual": null
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": "KING"
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 13.22,
+          "actual": null
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "juventus90",
+          "actual": "Sparky"
+        },
+        {
+          "field": "seats[4].stack_bb",
+          "expected": 18.67,
+          "actual": null
+        }
+      ]
+    },
+    {
+      "frame": "chat_right_8max_01.png",
+      "accuracy": 26.1,
+      "matched_count": 6,
+      "mismatched_count": 18,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "players_left",
+          "expected": 170,
+          "actual": 28
+        },
+        {
+          "field": "pot_chips",
+          "expected": "1000",
+          "actual": 1000
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "manskii008",
+          "actual": "anafim"
+        },
+        {
+          "field": "seats[1].stack_chips",
+          "expected": 116082,
+          "actual": 3660
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "anafim",
+          "actual": "sobur1990"
+        },
+        {
+          "field": "seats[2].stack_chips",
+          "expected": 47885,
+          "actual": 6600
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "sobur1990",
+          "actual": "ifk"
+        },
+        {
+          "field": "seats[3].stack_chips",
+          "expected": 88610,
+          "actual": 4150
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "ifk",
+          "actual": "eldo_by"
+        },
+        {
+          "field": "seats[4].stack_chips",
+          "expected": 8670,
+          "actual": 5800
+        }
+      ]
+    }
+  ]
+}

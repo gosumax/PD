@@ -1,0 +1,14 @@
+﻿python.exe : Traceback (most recent call last):
+строка:1 знак:1
++ & "$env:LOCALAPPDATA\Programs\Python\Python313\python.exe" run_frame_ ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (Traceback (most recent call last)::String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+  File "D:\╧Ёю¤ъЄ√\PARSER PD\run_frame_parser.py", line 21, in <module>
+    from app.parsers.frame_parser import FrameParser
+  File "D:\╧Ёю¤ъЄ√\PARSER PD\app\parsers\__init__.py", line 1, in <module>
+    from app.parsers.frame_parser import FrameParser
+  File "D:\╧Ёю¤ъЄ√\PARSER PD\app\parsers\frame_parser.py", line 17, in <module>
+    import cv2
+ModuleNotFoundError: No module named 'cv2'

@@ -1,0 +1,451 @@
+{
+  "room": "PokerDom",
+  "layout_code": "default_single_table",
+  "resolution_reference": {
+    "width": 818,
+    "height": 609
+  },
+  "notes": "ROI template manually calibrated for 818x609 resolution.",
+  "global": {
+    "players_left": {
+      "x": 720,
+      "y": 8,
+      "w": 50,
+      "h": 18
+    },
+    "paid_places": {
+      "x": 720,
+      "y": 28,
+      "w": 50,
+      "h": 18
+    },
+    "stage_color_banner": {
+      "x": 0,
+      "y": 0,
+      "w": 818,
+      "h": 45
+    },
+    "tournament_name": {
+      "x": 150,
+      "y": 8,
+      "w": 200,
+      "h": 18
+    },
+    "buy_in": {
+      "x": 360,
+      "y": 8,
+      "w": 100,
+      "h": 18
+    },
+    "pot_value": {
+      "x": 340,
+      "y": 290,
+      "w": 140,
+      "h": 25
+    }
+  },
+  "hero": {
+    "cards": {
+      "x": 367,
+      "y": 338,
+      "w": 83,
+      "h": 42
+    },
+    "stack_bb": {
+      "x": 383,
+      "y": 389,
+      "w": 51,
+      "h": 12
+    },
+    "position_marker": {
+      "x": 351,
+      "y": 359,
+      "w": 12,
+      "h": 16
+    }
+  },
+  "seats": [
+    {
+      "seat_no": 1,
+      "name": {
+        "x": 360,
+        "y": 38,
+        "w": 100,
+        "h": 16
+      },
+      "stack_bb": {
+        "x": 360,
+        "y": 75,
+        "w": 100,
+        "h": 16
+      },
+      "action_label": {
+        "x": 383,
+        "y": 93,
+        "w": 51,
+        "h": 10
+      },
+      "bet_amount_bb": {
+        "x": 383,
+        "y": 109,
+        "w": 31,
+        "h": 10
+      },
+      "cards_shown": {
+        "x": 377,
+        "y": 42,
+        "w": 63,
+        "h": 25
+      },
+      "dealer_button": {
+        "x": 437,
+        "y": 71,
+        "w": 12,
+        "h": 16
+      },
+      "seat_active_marker": {
+        "x": 377,
+        "y": 65,
+        "w": 63,
+        "h": 33
+      }
+    },
+    {
+      "seat_no": 2,
+      "name": {
+        "x": 550,
+        "y": 85,
+        "w": 100,
+        "h": 16
+      },
+      "stack_bb": {
+        "x": 550,
+        "y": 122,
+        "w": 100,
+        "h": 16
+      },
+      "action_label": {
+        "x": 549,
+        "y": 139,
+        "w": 51,
+        "h": 10
+      },
+      "bet_amount_bb": {
+        "x": 527,
+        "y": 169,
+        "w": 31,
+        "h": 10
+      },
+      "cards_shown": {
+        "x": 543,
+        "y": 84,
+        "w": 63,
+        "h": 25
+      },
+      "dealer_button": {
+        "x": 540,
+        "y": 118,
+        "w": 12,
+        "h": 16
+      },
+      "seat_active_marker": {
+        "x": 543,
+        "y": 112,
+        "w": 63,
+        "h": 33
+      }
+    },
+    {
+      "seat_no": 3,
+      "name": {
+        "x": 620,
+        "y": 255,
+        "w": 100,
+        "h": 16
+      },
+      "stack_bb": {
+        "x": 620,
+        "y": 292,
+        "w": 100,
+        "h": 16
+      },
+      "action_label": {
+        "x": 607,
+        "y": 300,
+        "w": 51,
+        "h": 10
+      },
+      "bet_amount_bb": {
+        "x": 581,
+        "y": 262,
+        "w": 31,
+        "h": 10
+      },
+      "cards_shown": {
+        "x": 600,
+        "y": 245,
+        "w": 63,
+        "h": 25
+      },
+      "dealer_button": {
+        "x": 597,
+        "y": 279,
+        "w": 12,
+        "h": 16
+      },
+      "seat_active_marker": {
+        "x": 600,
+        "y": 272,
+        "w": 63,
+        "h": 33
+      }
+    },
+    {
+      "seat_no": 4,
+      "name": {
+        "x": 550,
+        "y": 412,
+        "w": 100,
+        "h": 16
+      },
+      "stack_bb": {
+        "x": 550,
+        "y": 450,
+        "w": 100,
+        "h": 16
+      },
+      "action_label": {
+        "x": 549,
+        "y": 469,
+        "w": 51,
+        "h": 10
+      },
+      "bet_amount_bb": {
+        "x": 527,
+        "y": 422,
+        "w": 31,
+        "h": 10
+      },
+      "cards_shown": {
+        "x": 543,
+        "y": 414,
+        "w": 63,
+        "h": 25
+      },
+      "dealer_button": {
+        "x": 540,
+        "y": 448,
+        "w": 12,
+        "h": 16
+      },
+      "seat_active_marker": {
+        "x": 543,
+        "y": 441,
+        "w": 63,
+        "h": 33
+      }
+    },
+    {
+      "seat_no": 5,
+      "name": {
+        "x": 360,
+        "y": 445,
+        "w": 100,
+        "h": 16
+      },
+      "stack_bb": {
+        "x": 360,
+        "y": 482,
+        "w": 100,
+        "h": 16
+      },
+      "action_label": {
+        "x": 383,
+        "y": 511,
+        "w": 51,
+        "h": 10
+      },
+      "bet_amount_bb": {
+        "x": 383,
+        "y": 456,
+        "w": 31,
+        "h": 10
+      },
+      "cards_shown": {
+        "x": 377,
+        "y": 465,
+        "w": 63,
+        "h": 25
+      },
+      "dealer_button": {
+        "x": 437,
+        "y": 490,
+        "w": 12,
+        "h": 16
+      },
+      "seat_active_marker": {
+        "x": 377,
+        "y": 484,
+        "w": 63,
+        "h": 33
+      }
+    },
+    {
+      "seat_no": 6,
+      "name": {
+        "x": 150,
+        "y": 412,
+        "w": 120,
+        "h": 16
+      },
+      "stack_bb": {
+        "x": 150,
+        "y": 450,
+        "w": 120,
+        "h": 16
+      },
+      "action_label": {
+        "x": 217,
+        "y": 469,
+        "w": 51,
+        "h": 10
+      },
+      "bet_amount_bb": {
+        "x": 258,
+        "y": 422,
+        "w": 31,
+        "h": 10
+      },
+      "cards_shown": {
+        "x": 210,
+        "y": 414,
+        "w": 63,
+        "h": 25
+      },
+      "dealer_button": {
+        "x": 271,
+        "y": 448,
+        "w": 12,
+        "h": 16
+      },
+      "seat_active_marker": {
+        "x": 210,
+        "y": 441,
+        "w": 63,
+        "h": 33
+      }
+    },
+    {
+      "seat_no": 7,
+      "name": {
+        "x": 100,
+        "y": 255,
+        "w": 100,
+        "h": 16
+      },
+      "stack_bb": {
+        "x": 100,
+        "y": 292,
+        "w": 100,
+        "h": 16
+      },
+      "action_label": {
+        "x": 159,
+        "y": 300,
+        "w": 51,
+        "h": 10
+      },
+      "bet_amount_bb": {
+        "x": 204,
+        "y": 262,
+        "w": 31,
+        "h": 10
+      },
+      "cards_shown": {
+        "x": 153,
+        "y": 245,
+        "w": 63,
+        "h": 25
+      },
+      "dealer_button": {
+        "x": 217,
+        "y": 279,
+        "w": 12,
+        "h": 16
+      },
+      "seat_active_marker": {
+        "x": 153,
+        "y": 272,
+        "w": 63,
+        "h": 33
+      }
+    },
+    {
+      "seat_no": 8,
+      "name": {
+        "x": 150,
+        "y": 85,
+        "w": 100,
+        "h": 16
+      },
+      "stack_bb": {
+        "x": 150,
+        "y": 122,
+        "w": 100,
+        "h": 16
+      },
+      "action_label": {
+        "x": 217,
+        "y": 139,
+        "w": 51,
+        "h": 10
+      },
+      "bet_amount_bb": {
+        "x": 258,
+        "y": 169,
+        "w": 31,
+        "h": 10
+      },
+      "cards_shown": {
+        "x": 210,
+        "y": 84,
+        "w": 63,
+        "h": 25
+      },
+      "dealer_button": {
+        "x": 271,
+        "y": 118,
+        "w": 12,
+        "h": 16
+      },
+      "seat_active_marker": {
+        "x": 210,
+        "y": 112,
+        "w": 63,
+        "h": 33
+      }
+    }
+  ],
+  "derived_rules": {
+    "stage_by_banner_color": {
+      "orange": "late_reg",
+      "dark": "post_late_reg",
+      "red": "bubble",
+      "green": "itm"
+    },
+    "table_size_supported": [
+      6,
+      8
+    ],
+    "stack_buckets_bb": [
+      "0-10",
+      "10-15",
+      "15-20",
+      "20-30",
+      "30-40",
+      "40-100",
+      "100-200",
+      "200+"
+    ]
+  }
+}

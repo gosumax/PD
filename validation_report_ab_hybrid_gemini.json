@@ -1,0 +1,2663 @@
+{
+  "summary": {
+    "total_frames": 29,
+    "parser_errors": 0,
+    "missing_fields_total": 0,
+    "mismatches_total": 437,
+    "full_match_95pct": 0,
+    "partial_match_50_95pct": 1,
+    "failed_under_50pct": 28,
+    "overall_accuracy": 23.5,
+    "accuracy_full": 23.33,
+    "accuracy_benchmark_valid": 42.49,
+    "excluded_invalid_cases": 257,
+    "invalid_case_breakdown": {
+      "field_absent_in_frame": 198,
+      "expected_label_mismatch": 14,
+      "unreadable_in_frame": 45
+    }
+  },
+  "accuracy_full": 23.33,
+  "accuracy_benchmark_valid": 42.49,
+  "excluded_invalid_cases": 257,
+  "invalid_case_breakdown": {
+    "field_absent_in_frame": 198,
+    "expected_label_mismatch": 14,
+    "unreadable_in_frame": 45
+  },
+  "validation_mode": "vision_first_then_classic",
+  "vision": {
+    "enabled": true,
+    "available": true,
+    "mode": "vision_first_then_classic",
+    "model": "gemini-3.1-flash-lite-preview",
+    "total_calls": 36,
+    "calls_by_zone": {
+      "chat": 1,
+      "pot": 1,
+      "players_left": 1,
+      "nick": 25,
+      "stack": 8
+    },
+    "failed_calls": 18,
+    "cache_hits": 88,
+    "cache_hits_by_zone": {
+      "nick": 61,
+      "stack": 27
+    },
+    "skipped_by_diff": 146,
+    "skipped_by_interval": 281,
+    "skipped_by_mode": 0,
+    "skipped_by_disabled_zone": 0,
+    "skipped_by_zone": {
+      "chat": 28,
+      "pot": 28,
+      "players_left": 28,
+      "nick": 146,
+      "stack": 197
+    },
+    "estimated_input_tokens": 6095,
+    "estimated_output_tokens": 369,
+    "estimated_cost_total": 0.006057,
+    "estimated_cost_by_zone": {
+      "chat": 0.000566,
+      "pot": 0.000164,
+      "players_left": 0.000162,
+      "nick": 0.003833,
+      "stack": 0.001336
+    }
+  },
+  "field_group_accuracy": {
+    "players_left": {
+      "accuracy": 0.0,
+      "matched": 0,
+      "mismatched": 29,
+      "missing": 0,
+      "total": 29
+    },
+    "seats[*].nick": {
+      "accuracy": 4.4,
+      "matched": 8,
+      "mismatched": 175,
+      "missing": 0,
+      "total": 183
+    },
+    "seats[*].stack_chips": {
+      "accuracy": 46.7,
+      "matched": 7,
+      "mismatched": 8,
+      "missing": 0,
+      "total": 15
+    },
+    "seats[*].stack_bb": {
+      "accuracy": 0.0,
+      "matched": 0,
+      "mismatched": 167,
+      "missing": 0,
+      "total": 167
+    },
+    "pot_bb": {
+      "accuracy": 0.0,
+      "matched": 0,
+      "mismatched": 28,
+      "missing": 0,
+      "total": 28
+    },
+    "pot_chips": {
+      "accuracy": 0.0,
+      "matched": 0,
+      "mismatched": 1,
+      "missing": 0,
+      "total": 1
+    }
+  },
+  "field_accuracy": {
+    "paid_places": {
+      "accuracy": 100.0,
+      "matched": 29,
+      "mismatched": 0,
+      "missing": 0,
+      "total": 29
+    },
+    "stage_code": {
+      "accuracy": 100.0,
+      "matched": 29,
+      "mismatched": 0,
+      "missing": 0,
+      "total": 29
+    },
+    "stage_color_code": {
+      "accuracy": 100.0,
+      "matched": 29,
+      "mismatched": 0,
+      "missing": 0,
+      "total": 29
+    },
+    "shown_cards_count": {
+      "accuracy": 100.0,
+      "matched": 29,
+      "mismatched": 0,
+      "missing": 0,
+      "total": 29
+    },
+    "seats[1].stack_chips": {
+      "accuracy": 50.0,
+      "matched": 1,
+      "mismatched": 1,
+      "missing": 0,
+      "total": 2
+    },
+    "seats[2].stack_chips": {
+      "accuracy": 50.0,
+      "matched": 1,
+      "mismatched": 1,
+      "missing": 0,
+      "total": 2
+    },
+    "seats[3].stack_chips": {
+      "accuracy": 50.0,
+      "matched": 1,
+      "mismatched": 1,
+      "missing": 0,
+      "total": 2
+    },
+    "seats[4].stack_chips": {
+      "accuracy": 50.0,
+      "matched": 1,
+      "mismatched": 1,
+      "missing": 0,
+      "total": 2
+    },
+    "seats[6].stack_chips": {
+      "accuracy": 50.0,
+      "matched": 1,
+      "mismatched": 1,
+      "missing": 0,
+      "total": 2
+    },
+    "seats[7].nick": {
+      "accuracy": 50.0,
+      "matched": 1,
+      "mismatched": 1,
+      "missing": 0,
+      "total": 2
+    },
+    "seats[7].stack_chips": {
+      "accuracy": 50.0,
+      "matched": 1,
+      "mismatched": 1,
+      "missing": 0,
+      "total": 2
+    },
+    "seats[8].nick": {
+      "accuracy": 50.0,
+      "matched": 1,
+      "mismatched": 1,
+      "missing": 0,
+      "total": 2
+    },
+    "seats[8].stack_chips": {
+      "accuracy": 50.0,
+      "matched": 1,
+      "mismatched": 1,
+      "missing": 0,
+      "total": 2
+    },
+    "table_size_max": {
+      "accuracy": 6.9,
+      "matched": 2,
+      "mismatched": 27,
+      "missing": 0,
+      "total": 29
+    },
+    "seats[6].nick": {
+      "accuracy": 3.4,
+      "matched": 1,
+      "mismatched": 28,
+      "missing": 0,
+      "total": 29
+    },
+    "seats[1].nick": {
+      "accuracy": 3.3,
+      "matched": 1,
+      "mismatched": 29,
+      "missing": 0,
+      "total": 30
+    },
+    "seats[2].nick": {
+      "accuracy": 3.3,
+      "matched": 1,
+      "mismatched": 29,
+      "missing": 0,
+      "total": 30
+    },
+    "seats[3].nick": {
+      "accuracy": 3.3,
+      "matched": 1,
+      "mismatched": 29,
+      "missing": 0,
+      "total": 30
+    },
+    "seats[4].nick": {
+      "accuracy": 3.3,
+      "matched": 1,
+      "mismatched": 29,
+      "missing": 0,
+      "total": 30
+    },
+    "seats[5].nick": {
+      "accuracy": 3.3,
+      "matched": 1,
+      "mismatched": 29,
+      "missing": 0,
+      "total": 30
+    },
+    "players_left": {
+      "accuracy": 0.0,
+      "matched": 0,
+      "mismatched": 29,
+      "missing": 0,
+      "total": 29
+    },
+    "pot_bb": {
+      "accuracy": 0.0,
+      "matched": 0,
+      "mismatched": 28,
+      "missing": 0,
+      "total": 28
+    },
+    "seats[1].stack_bb": {
+      "accuracy": 0.0,
+      "matched": 0,
+      "mismatched": 28,
+      "missing": 0,
+      "total": 28
+    },
+    "seats[2].stack_bb": {
+      "accuracy": 0.0,
+      "matched": 0,
+      "mismatched": 28,
+      "missing": 0,
+      "total": 28
+    },
+    "seats[3].stack_bb": {
+      "accuracy": 0.0,
+      "matched": 0,
+      "mismatched": 28,
+      "missing": 0,
+      "total": 28
+    },
+    "seats[4].stack_bb": {
+      "accuracy": 0.0,
+      "matched": 0,
+      "mismatched": 28,
+      "missing": 0,
+      "total": 28
+    },
+    "seats[5].stack_bb": {
+      "accuracy": 0.0,
+      "matched": 0,
+      "mismatched": 28,
+      "missing": 0,
+      "total": 28
+    },
+    "seats[6].stack_bb": {
+      "accuracy": 0.0,
+      "matched": 0,
+      "mismatched": 27,
+      "missing": 0,
+      "total": 27
+    },
+    "seats[2].has_dealer_button": {
+      "accuracy": 0.0,
+      "matched": 0,
+      "mismatched": 1,
+      "missing": 0,
+      "total": 1
+    },
+    "seats[3].has_dealer_button": {
+      "accuracy": 0.0,
+      "matched": 0,
+      "mismatched": 1,
+      "missing": 0,
+      "total": 1
+    },
+    "pot_chips": {
+      "accuracy": 0.0,
+      "matched": 0,
+      "mismatched": 1,
+      "missing": 0,
+      "total": 1
+    },
+    "seats[5].stack_chips": {
+      "accuracy": 0.0,
+      "matched": 0,
+      "mismatched": 1,
+      "missing": 0,
+      "total": 1
+    }
+  },
+  "roi_debug_evidence_path": "validation_roi_evidence.json",
+  "frame_results": [
+    {
+      "frame": "preflop_early_01.png",
+      "accuracy": 21.1,
+      "matched_count": 4,
+      "mismatched_count": 15,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "table_size_max",
+          "expected": 6,
+          "actual": 8,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "players_left",
+          "expected": 76,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "pot_bb",
+          "expected": 2.25,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "cktrom67",
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "expected_label_mismatch"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 45.58,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "A7X_fan",
+          "benchmark_valid": false,
+          "category": "expected_label_mismatch"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 18.68,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": "GIO_500",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 19.82,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "juventus90",
+          "actual": "ACES.",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        }
+      ]
+    },
+    {
+      "frame": "preflop_early_02.png",
+      "accuracy": 21.1,
+      "matched_count": 4,
+      "mismatched_count": 15,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "table_size_max",
+          "expected": 6,
+          "actual": 8,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "players_left",
+          "expected": 76,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "unreadable_in_frame"
+        },
+        {
+          "field": "pot_bb",
+          "expected": 2.5,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "unreadable_in_frame"
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "cktrom67",
+          "actual": null,
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 45.58,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "A7X_fan",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 18.68,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": "GIO_500",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 19.82,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "juventus90",
+          "actual": null,
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        }
+      ]
+    },
+    {
+      "frame": "preflop_early_03.png",
+      "accuracy": 21.1,
+      "matched_count": 4,
+      "mismatched_count": 15,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "table_size_max",
+          "expected": 6,
+          "actual": 8,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "players_left",
+          "expected": 76,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "unreadable_in_frame"
+        },
+        {
+          "field": "pot_bb",
+          "expected": 2.75,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "unreadable_in_frame"
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "cktrom67",
+          "actual": null,
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 45.58,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "A7X_fan",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 18.68,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": "GIO_500",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 19.82,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "juventus90",
+          "actual": null,
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        }
+      ]
+    },
+    {
+      "frame": "preflop_early_04.png",
+      "accuracy": 21.1,
+      "matched_count": 4,
+      "mismatched_count": 15,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "table_size_max",
+          "expected": 6,
+          "actual": 8,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "players_left",
+          "expected": 76,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "unreadable_in_frame"
+        },
+        {
+          "field": "pot_bb",
+          "expected": 3.0,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "unreadable_in_frame"
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "cktrom67",
+          "actual": null,
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 45.58,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "A7X_fan",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 18.68,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": "GIO_500",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 19.82,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "juventus90",
+          "actual": null,
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        }
+      ]
+    },
+    {
+      "frame": "preflop_action_01.png",
+      "accuracy": 21.1,
+      "matched_count": 4,
+      "mismatched_count": 15,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "table_size_max",
+          "expected": 6,
+          "actual": 8,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "players_left",
+          "expected": 76,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "unreadable_in_frame"
+        },
+        {
+          "field": "pot_bb",
+          "expected": 3.25,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "unreadable_in_frame"
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "cktrom67",
+          "actual": null,
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 45.58,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "A7X_fan",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 18.68,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": "GIO_500",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 19.82,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "juventus90",
+          "actual": null,
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        }
+      ]
+    },
+    {
+      "frame": "preflop_action_02.png",
+      "accuracy": 21.1,
+      "matched_count": 4,
+      "mismatched_count": 15,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "table_size_max",
+          "expected": 6,
+          "actual": 8,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "players_left",
+          "expected": 76,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "unreadable_in_frame"
+        },
+        {
+          "field": "pot_bb",
+          "expected": 3.5,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "unreadable_in_frame"
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "cktrom67",
+          "actual": null,
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 45.58,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "A7X_fan",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 18.68,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": "GIO_500",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 19.82,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "juventus90",
+          "actual": null,
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        }
+      ]
+    },
+    {
+      "frame": "preflop_action_03.png",
+      "accuracy": 21.1,
+      "matched_count": 4,
+      "mismatched_count": 15,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "table_size_max",
+          "expected": 6,
+          "actual": 8,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "players_left",
+          "expected": 76,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "unreadable_in_frame"
+        },
+        {
+          "field": "pot_bb",
+          "expected": 3.75,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "unreadable_in_frame"
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "cktrom67",
+          "actual": null,
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 45.58,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "A7X_fan",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 18.68,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": "GIO_500",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 19.82,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "juventus90",
+          "actual": "SAR",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        }
+      ]
+    },
+    {
+      "frame": "preflop_raise_01.png",
+      "accuracy": 21.1,
+      "matched_count": 4,
+      "mismatched_count": 15,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "table_size_max",
+          "expected": 6,
+          "actual": 8,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "players_left",
+          "expected": 76,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "unreadable_in_frame"
+        },
+        {
+          "field": "pot_bb",
+          "expected": 3.25,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "unreadable_in_frame"
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "cktrom67",
+          "actual": null,
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 45.58,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "A7X_fan",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 18.68,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": "GIO_500",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 19.82,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "juventus90",
+          "actual": "SAR",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        }
+      ]
+    },
+    {
+      "frame": "preflop_raise_02.png",
+      "accuracy": 21.1,
+      "matched_count": 4,
+      "mismatched_count": 15,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "table_size_max",
+          "expected": 6,
+          "actual": 8,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "players_left",
+          "expected": 76,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "unreadable_in_frame"
+        },
+        {
+          "field": "pot_bb",
+          "expected": 4.0,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "unreadable_in_frame"
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "cktrom67",
+          "actual": null,
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 45.58,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "A7X_fan",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 18.68,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": "GIO_500",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 19.82,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "juventus90",
+          "actual": "SAR",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        }
+      ]
+    },
+    {
+      "frame": "preflop_call_01.png",
+      "accuracy": 26.3,
+      "matched_count": 5,
+      "mismatched_count": 14,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "players_left",
+          "expected": 76,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "unreadable_in_frame"
+        },
+        {
+          "field": "pot_bb",
+          "expected": 3.75,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "unreadable_in_frame"
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "cktrom67",
+          "actual": null,
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 45.58,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "A7X_fan",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 18.68,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": "GIO_500",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 19.82,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "juventus90",
+          "actual": "SAR",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[4].stack_bb",
+          "expected": 24.11,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        }
+      ]
+    },
+    {
+      "frame": "preflop_call_02.png",
+      "accuracy": 21.1,
+      "matched_count": 4,
+      "mismatched_count": 15,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "table_size_max",
+          "expected": 6,
+          "actual": 8,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "players_left",
+          "expected": 76,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "unreadable_in_frame"
+        },
+        {
+          "field": "pot_bb",
+          "expected": 4.25,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "unreadable_in_frame"
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "cktrom67",
+          "actual": null,
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 45.58,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "A7X_fan",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 18.68,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": "GIO_500",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 19.82,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "juventus90",
+          "actual": "SAR",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        }
+      ]
+    },
+    {
+      "frame": "preflop_3bet_01.png",
+      "accuracy": 21.1,
+      "matched_count": 4,
+      "mismatched_count": 15,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "table_size_max",
+          "expected": 6,
+          "actual": 8,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "players_left",
+          "expected": 76,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "unreadable_in_frame"
+        },
+        {
+          "field": "pot_bb",
+          "expected": 3.75,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "unreadable_in_frame"
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "cktrom67",
+          "actual": null,
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 45.58,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "A7X_fan",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 18.68,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": "GIO_500",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 19.82,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "juventus90",
+          "actual": "SAR",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        }
+      ]
+    },
+    {
+      "frame": "preflop_3bet_02.png",
+      "accuracy": 21.1,
+      "matched_count": 4,
+      "mismatched_count": 15,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "table_size_max",
+          "expected": 6,
+          "actual": 8,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "players_left",
+          "expected": 76,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "unreadable_in_frame"
+        },
+        {
+          "field": "pot_bb",
+          "expected": 4.75,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "unreadable_in_frame"
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "cktrom67",
+          "actual": null,
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 45.58,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "A7X_fan",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 18.68,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": "GIO_500",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 19.82,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "juventus90",
+          "actual": "SAR",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        }
+      ]
+    },
+    {
+      "frame": "preflop_limp_01.png",
+      "accuracy": 20.0,
+      "matched_count": 4,
+      "mismatched_count": 16,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "table_size_max",
+          "expected": 6,
+          "actual": 8,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "players_left",
+          "expected": 76,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "unreadable_in_frame"
+        },
+        {
+          "field": "pot_bb",
+          "expected": 4.75,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "unreadable_in_frame"
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "cktrom67",
+          "actual": null,
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 45.58,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "A7X_fan",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 18.68,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[2].has_dealer_button",
+          "expected": true,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": "GIO_500",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 19.82,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        }
+      ]
+    },
+    {
+      "frame": "flop_action_01.png",
+      "accuracy": 21.1,
+      "matched_count": 4,
+      "mismatched_count": 15,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "table_size_max",
+          "expected": 6,
+          "actual": 8,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "players_left",
+          "expected": 76,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "unreadable_in_frame"
+        },
+        {
+          "field": "pot_bb",
+          "expected": 5.0,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "unreadable_in_frame"
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "cktrom67",
+          "actual": null,
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 45.58,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "A7X_fan",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 18.68,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": "GIO_500",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 19.82,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "juventus90",
+          "actual": "SAR",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        }
+      ]
+    },
+    {
+      "frame": "flop_action_02.png",
+      "accuracy": 21.1,
+      "matched_count": 4,
+      "mismatched_count": 15,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "table_size_max",
+          "expected": 6,
+          "actual": 8,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "players_left",
+          "expected": 75,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "unreadable_in_frame"
+        },
+        {
+          "field": "pot_bb",
+          "expected": 4.5,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "unreadable_in_frame"
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "cktrom67",
+          "actual": null,
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 45.58,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "A7X_fan",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 18.68,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": "GIO_500",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 19.82,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "juventus90",
+          "actual": null,
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        }
+      ]
+    },
+    {
+      "frame": "flop_action_03.png",
+      "accuracy": 21.1,
+      "matched_count": 4,
+      "mismatched_count": 15,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "table_size_max",
+          "expected": 6,
+          "actual": 8,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "players_left",
+          "expected": 75,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "unreadable_in_frame"
+        },
+        {
+          "field": "pot_bb",
+          "expected": 4.75,
+          "actual": 0.07,
+          "benchmark_valid": false,
+          "category": "expected_label_mismatch"
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "cktrom67",
+          "actual": null,
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 45.58,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "A7X_fan",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 18.68,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": "GIO_500",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 19.82,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "juventus90",
+          "actual": null,
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        }
+      ]
+    },
+    {
+      "frame": "stage_change_01.png",
+      "accuracy": 21.1,
+      "matched_count": 4,
+      "mismatched_count": 15,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "table_size_max",
+          "expected": 6,
+          "actual": 8,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "players_left",
+          "expected": 76,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "unreadable_in_frame"
+        },
+        {
+          "field": "pot_bb",
+          "expected": 3.75,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "unreadable_in_frame"
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "cktrom67",
+          "actual": null,
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 45.58,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "A7X_fan",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 18.68,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": "GIO_500",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 19.82,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "juventus90",
+          "actual": "SAR",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        }
+      ]
+    },
+    {
+      "frame": "stage_change_02.png",
+      "accuracy": 21.1,
+      "matched_count": 4,
+      "mismatched_count": 15,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "table_size_max",
+          "expected": 6,
+          "actual": 8,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "players_left",
+          "expected": 76,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "unreadable_in_frame"
+        },
+        {
+          "field": "pot_bb",
+          "expected": 4.0,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "unreadable_in_frame"
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "cktrom67",
+          "actual": null,
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 45.58,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "A7X_fan",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 18.68,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": "GIO_500",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 19.82,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "juventus90",
+          "actual": null,
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        }
+      ]
+    },
+    {
+      "frame": "turn_action_01.png",
+      "accuracy": 22.2,
+      "matched_count": 4,
+      "mismatched_count": 14,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "table_size_max",
+          "expected": 6,
+          "actual": 8,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "players_left",
+          "expected": 75,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "unreadable_in_frame"
+        },
+        {
+          "field": "pot_bb",
+          "expected": 2.22,
+          "actual": 0.07,
+          "benchmark_valid": false,
+          "category": "expected_label_mismatch"
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "samura1dog",
+          "actual": null,
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 82.12,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "A7X_fan",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 14.82,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": "GIO_500",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 15.33,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[3].has_dealer_button",
+          "expected": true,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        }
+      ]
+    },
+    {
+      "frame": "turn_action_02.png",
+      "accuracy": 21.1,
+      "matched_count": 4,
+      "mismatched_count": 15,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "table_size_max",
+          "expected": 6,
+          "actual": 8,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "players_left",
+          "expected": 73,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "unreadable_in_frame"
+        },
+        {
+          "field": "pot_bb",
+          "expected": 5.44,
+          "actual": 0.07,
+          "benchmark_valid": false,
+          "category": "expected_label_mismatch"
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "cktrom67",
+          "actual": null,
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 36.35,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "A7X_fan",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 14.82,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": "GIO_500",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 13.22,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "juventus90",
+          "actual": null,
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        }
+      ]
+    },
+    {
+      "frame": "late_stage_01.png",
+      "accuracy": 21.1,
+      "matched_count": 4,
+      "mismatched_count": 15,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "table_size_max",
+          "expected": 6,
+          "actual": 8,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "players_left",
+          "expected": 73,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "unreadable_in_frame"
+        },
+        {
+          "field": "pot_bb",
+          "expected": 5.5,
+          "actual": 0.07,
+          "benchmark_valid": false,
+          "category": "expected_label_mismatch"
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "cktrom67",
+          "actual": null,
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 36.35,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "A7X_fan",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 14.82,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": "GIO_500",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 13.22,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "juventus90",
+          "actual": "ANYON",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        }
+      ]
+    },
+    {
+      "frame": "late_stage_02.png",
+      "accuracy": 21.1,
+      "matched_count": 4,
+      "mismatched_count": 15,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "table_size_max",
+          "expected": 6,
+          "actual": 8,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "players_left",
+          "expected": 73,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "unreadable_in_frame"
+        },
+        {
+          "field": "pot_bb",
+          "expected": 5.75,
+          "actual": 0.07,
+          "benchmark_valid": false,
+          "category": "expected_label_mismatch"
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "cktrom67",
+          "actual": null,
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 36.35,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "A7X_fan",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 14.82,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": "GIO_500",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 13.22,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "juventus90",
+          "actual": null,
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        }
+      ]
+    },
+    {
+      "frame": "late_stage_03.png",
+      "accuracy": 21.1,
+      "matched_count": 4,
+      "mismatched_count": 15,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "table_size_max",
+          "expected": 6,
+          "actual": 8,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "players_left",
+          "expected": 73,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "unreadable_in_frame"
+        },
+        {
+          "field": "pot_bb",
+          "expected": 6.0,
+          "actual": 0.07,
+          "benchmark_valid": false,
+          "category": "expected_label_mismatch"
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "cktrom67",
+          "actual": null,
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 36.35,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "A7X_fan",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 14.82,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": "GIO_500",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 13.22,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "juventus90",
+          "actual": null,
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        }
+      ]
+    },
+    {
+      "frame": "late_stage_04.png",
+      "accuracy": 21.1,
+      "matched_count": 4,
+      "mismatched_count": 15,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "table_size_max",
+          "expected": 6,
+          "actual": 8,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "players_left",
+          "expected": 73,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "unreadable_in_frame"
+        },
+        {
+          "field": "pot_bb",
+          "expected": 6.25,
+          "actual": 0.07,
+          "benchmark_valid": false,
+          "category": "expected_label_mismatch"
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "cktrom67",
+          "actual": null,
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 36.35,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "A7X_fan",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 14.82,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": "GIO_500",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 13.22,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "juventus90",
+          "actual": null,
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        }
+      ]
+    },
+    {
+      "frame": "late_stage_05.png",
+      "accuracy": 21.1,
+      "matched_count": 4,
+      "mismatched_count": 15,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "table_size_max",
+          "expected": 6,
+          "actual": 8,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "players_left",
+          "expected": 73,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "unreadable_in_frame"
+        },
+        {
+          "field": "pot_bb",
+          "expected": 6.5,
+          "actual": 0.07,
+          "benchmark_valid": false,
+          "category": "expected_label_mismatch"
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "cktrom67",
+          "actual": null,
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 36.35,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "A7X_fan",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 14.82,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": "GIO_500",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 13.22,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "juventus90",
+          "actual": null,
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        }
+      ]
+    },
+    {
+      "frame": "late_stage_06.png",
+      "accuracy": 21.1,
+      "matched_count": 4,
+      "mismatched_count": 15,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "table_size_max",
+          "expected": 6,
+          "actual": 8,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "players_left",
+          "expected": 73,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "unreadable_in_frame"
+        },
+        {
+          "field": "pot_bb",
+          "expected": 6.75,
+          "actual": 0.07,
+          "benchmark_valid": false,
+          "category": "expected_label_mismatch"
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "cktrom67",
+          "actual": null,
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 36.35,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "A7X_fan",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 14.82,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": "GIO_500",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 13.22,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "juventus90",
+          "actual": null,
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        }
+      ]
+    },
+    {
+      "frame": "late_stage_07.png",
+      "accuracy": 21.1,
+      "matched_count": 4,
+      "mismatched_count": 15,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "table_size_max",
+          "expected": 6,
+          "actual": 8,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "players_left",
+          "expected": 73,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "unreadable_in_frame"
+        },
+        {
+          "field": "pot_bb",
+          "expected": 5.44,
+          "actual": 0.07,
+          "benchmark_valid": false,
+          "category": "expected_label_mismatch"
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "cktrom67",
+          "actual": null,
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[1].stack_bb",
+          "expected": 36.35,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "badrin23",
+          "actual": "A7X_fan",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[2].stack_bb",
+          "expected": 14.82,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "rashbash",
+          "actual": "GIO_500",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[3].stack_bb",
+          "expected": 13.22,
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "field_absent_in_frame"
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "juventus90",
+          "actual": null,
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        }
+      ]
+    },
+    {
+      "frame": "chat_right_8max_01.png",
+      "accuracy": 87.0,
+      "matched_count": 20,
+      "mismatched_count": 18,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "players_left",
+          "expected": 170,
+          "actual": 3010,
+          "benchmark_valid": false,
+          "category": "expected_label_mismatch"
+        },
+        {
+          "field": "pot_chips",
+          "expected": "1000",
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "unreadable_in_frame"
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "manskii008",
+          "actual": "manskii008",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[1].stack_chips",
+          "expected": 116082,
+          "actual": 116082,
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "anafim",
+          "actual": "anafim",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[2].stack_chips",
+          "expected": 47885,
+          "actual": 47885,
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "sobur1990",
+          "actual": "sobur1990",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[3].stack_chips",
+          "expected": 88610,
+          "actual": 88610,
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "ifk",
+          "actual": "ifk",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[4].stack_chips",
+          "expected": 8670,
+          "actual": 8670,
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        }
+      ]
+    }
+  ]
+}

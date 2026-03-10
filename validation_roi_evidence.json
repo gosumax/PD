@@ -1,0 +1,144 @@
+{
+  "artifacts_root": "debug\\validation_roi_debug",
+  "artifact_types": [
+    "raw_crops.players_left",
+    "raw_crops.seat_name",
+    "raw_crops.seat_stack",
+    "remap_crops.players_left",
+    "remap_crops.seat_name",
+    "remap_crops.seat_stack",
+    "overlay_problem_rois"
+  ],
+  "records_count": 17,
+  "evidence": {
+    "summary_by_target": {
+      "players_left": {
+        "contains_readable_text": 1
+      },
+      "seats[*].nick": {
+        "contains_readable_text": 8
+      },
+      "seats[*].stack_bb": {
+        "contains_readable_text": 8
+      }
+    },
+    "seat_breakdown": {
+      "seats[*].nick": {
+        "1": {
+          "total": 1,
+          "problematic": 0,
+          "categories": {
+            "contains_readable_text": 1
+          }
+        },
+        "2": {
+          "total": 1,
+          "problematic": 0,
+          "categories": {
+            "contains_readable_text": 1
+          }
+        },
+        "3": {
+          "total": 1,
+          "problematic": 0,
+          "categories": {
+            "contains_readable_text": 1
+          }
+        },
+        "4": {
+          "total": 1,
+          "problematic": 0,
+          "categories": {
+            "contains_readable_text": 1
+          }
+        },
+        "5": {
+          "total": 1,
+          "problematic": 0,
+          "categories": {
+            "contains_readable_text": 1
+          }
+        },
+        "6": {
+          "total": 1,
+          "problematic": 0,
+          "categories": {
+            "contains_readable_text": 1
+          }
+        },
+        "7": {
+          "total": 1,
+          "problematic": 0,
+          "categories": {
+            "contains_readable_text": 1
+          }
+        },
+        "8": {
+          "total": 1,
+          "problematic": 0,
+          "categories": {
+            "contains_readable_text": 1
+          }
+        }
+      },
+      "seats[*].stack_bb": {
+        "1": {
+          "total": 1,
+          "problematic": 0,
+          "categories": {
+            "contains_readable_text": 1
+          }
+        },
+        "2": {
+          "total": 1,
+          "problematic": 0,
+          "categories": {
+            "contains_readable_text": 1
+          }
+        },
+        "3": {
+          "total": 1,
+          "problematic": 0,
+          "categories": {
+            "contains_readable_text": 1
+          }
+        },
+        "4": {
+          "total": 1,
+          "problematic": 0,
+          "categories": {
+            "contains_readable_text": 1
+          }
+        },
+        "5": {
+          "total": 1,
+          "problematic": 0,
+          "categories": {
+            "contains_readable_text": 1
+          }
+        },
+        "6": {
+          "total": 1,
+          "problematic": 0,
+          "categories": {
+            "contains_readable_text": 1
+          }
+        },
+        "7": {
+          "total": 1,
+          "problematic": 0,
+          "categories": {
+            "contains_readable_text": 1
+          }
+        },
+        "8": {
+          "total": 1,
+          "problematic": 0,
+          "categories": {
+            "contains_readable_text": 1
+          }
+        }
+      }
+    }
+  }
+}

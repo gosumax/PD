@@ -1,0 +1,244 @@
+{
+  "room": "PokerDom",
+  "layout_code": "layout_chat_right_v1",
+  "resolution_reference": {
+    "width": 1357,
+    "height": 697
+  },
+  "notes": "Manual recalibration from MakeSense labels for Screenshot_1.png / 1357x697.",
+  "layout_regions": {
+    "table": {
+      "x": 0,
+      "y": 0,
+      "w": 986,
+      "h": 697,
+      "notes": "Main table area"
+    },
+    "chat": {
+      "x": 986,
+      "y": 37,
+      "w": 350,
+      "h": 606,
+      "notes": "Right-side chat panel"
+    }
+  },
+  "chat_regions": {
+    "chat_container": {
+      "x": 986,
+      "y": 37,
+      "w": 350,
+      "h": 606
+    },
+    "chat_feed": {
+      "x": 986,
+      "y": 37,
+      "w": 350,
+      "h": 606
+    },
+    "chat_input": {
+      "x": 986,
+      "y": 37,
+      "w": 350,
+      "h": 606
+    }
+  },
+  "table_regions": {
+    "pot_text_region": {
+      "x": 544,
+      "y": 199,
+      "w": 152,
+      "h": 32
+    },
+    "board_region": {
+      "x": 1550,
+      "y": 38,
+      "w": 250,
+      "h": 34
+    },
+    "hero_seat_region": {
+      "x": 700,
+      "y": 805,
+      "w": 280,
+      "h": 180
+    }
+  },
+  "global": {
+    "players_left": {
+      "x": 457,
+      "y": 2,
+      "w": 76,
+      "h": 24
+    },
+    "paid_places": {
+      "x": 878,
+      "y": 2,
+      "w": 61,
+      "h": 24
+    },
+    "buy_in": {
+      "x": 1415,
+      "y": 3,
+      "w": 205,
+      "h": 36
+    },
+    "stage_color_banner": {
+      "x": 254,
+      "y": 6,
+      "w": 18,
+      "h": 24
+    }
+  },
+  "seats": [
+    {
+      "seat_no": 1,
+      "position_name": "seat_top",
+      "name": {
+        "x": 457,
+        "y": 92,
+        "w": 131,
+        "h": 24
+      },
+      "stack_chips": {
+        "x": 457,
+        "y": 120,
+        "w": 131,
+        "h": 25
+      }
+    },
+    {
+      "seat_no": 2,
+      "position_name": "seat_top_right",
+      "name": {
+        "x": 696,
+        "y": 140,
+        "w": 132,
+        "h": 24
+      },
+      "stack_chips": {
+        "x": 696,
+        "y": 168,
+        "w": 131,
+        "h": 28
+      }
+    },
+    {
+      "seat_no": 3,
+      "position_name": "seat_right",
+      "name": {
+        "x": 849,
+        "y": 290,
+        "w": 130,
+        "h": 25
+      },
+      "stack_chips": {
+        "x": 850,
+        "y": 319,
+        "w": 128,
+        "h": 22
+      },
+      "dealer_button": {
+        "x": 1204,
+        "y": 387,
+        "w": 42,
+        "h": 42
+      }
+    },
+    {
+      "seat_no": 4,
+      "position_name": "seat_bottom_right",
+      "name": {
+        "x": 695,
+        "y": 448,
+        "w": 132,
+        "h": 25
+      },
+      "stack_chips": {
+        "x": 696,
+        "y": 476,
+        "w": 131,
+        "h": 26
+      }
+    },
+    {
+      "seat_no": 5,
+      "position_name": "seat_bottom",
+      "name": {
+        "x": 453,
+        "y": 493,
+        "w": 134,
+        "h": 24
+      },
+      "stack_chips": {
+        "x": 454,
+        "y": 520,
+        "w": 133,
+        "h": 28
+      }
+    },
+    {
+      "seat_no": 6,
+      "position_name": "seat_bottom_left",
+      "name": {
+        "x": 215,
+        "y": 449,
+        "w": 129,
+        "h": 24
+      },
+      "stack_chips": {
+        "x": 216,
+        "y": 476,
+        "w": 129,
+        "h": 28
+      }
+    },
+    {
+      "seat_no": 7,
+      "position_name": "seat_left",
+      "name": {
+        "x": 62,
+        "y": 288,
+        "w": 131,
+        "h": 26
+      },
+      "stack_chips": {
+        "x": 63,
+        "y": 317,
+        "w": 131,
+        "h": 28
+      }
+    },
+    {
+      "seat_no": 8,
+      "position_name": "seat_top_left",
+      "name": {
+        "x": 215,
+        "y": 140,
+        "w": 132,
+        "h": 26
+      },
+      "stack_chips": {
+        "x": 215,
+        "y": 169,
+        "w": 131,
+        "h": 28
+      }
+    }
+  ],
+  "derived_rules": {
+    "stage_by_banner_color": {
+      "orange": "late_reg_or_running",
+      "dark": "unknown",
+      "red": "final_table_or_alert",
+      "green": "in_the_money"
+    },
+    "table_size_supported": [
+      8
+    ],
+    "stack_buckets_bb": [
+      "0-10",
+      "10-20",
+      "20-40",
+      "40+"
+    ]
+  }
+}

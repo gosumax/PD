@@ -1,0 +1,20 @@
+{
+  "room": "PokerDom",
+  "layout_name": "default_single_table",
+  "bb_mode": true,
+  "ocr_engine": "tesseract",
+  "save_debug_images": true,
+  "save_roi_crops": true,
+  "default_confidence_threshold": 0.8,
+  "vision": {
+    "mode": "classic_only",
+    "model": "gpt-4.1-mini",
+    "enable_nicks": false,
+    "enable_stacks": false,
+    "enable_players_left": false,
+    "enable_pot": false,
+    "enable_chat": false,
+    "cache_enabled": true,
+    "debug_vision_artifacts": false
+  }
+}

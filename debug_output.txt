@@ -1,0 +1,7 @@
+﻿python : Python 
+строка:1 знак:1
++ python run_frame_parser.py --input samples/frames/Screenshot_1.png -- ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (Python :String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 

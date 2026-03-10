@@ -1,0 +1,334 @@
+{
+  "summary": {
+    "total_frames": 1,
+    "parser_errors": 0,
+    "missing_fields_total": 0,
+    "mismatches_total": 18,
+    "full_match_95pct": 0,
+    "partial_match_50_95pct": 1,
+    "failed_under_50pct": 0,
+    "overall_accuracy": 78.3,
+    "accuracy_full": 50.0,
+    "accuracy_benchmark_valid": 54.55,
+    "excluded_invalid_cases": 3,
+    "invalid_case_breakdown": {
+      "expected_label_mismatch": 2,
+      "unreadable_in_frame": 1
+    },
+    "layout_scope_requested": "8max",
+    "layout_scope_effective": "8max",
+    "dataset_layout_separated": true,
+    "frames_by_layout_discovered": {
+      "6max": 28,
+      "8max": 1
+    },
+    "frames_by_layout_selected": {
+      "8max": 1
+    },
+    "excluded_layout_separated": 28
+  },
+  "accuracy_full": 50.0,
+  "accuracy_benchmark_valid": 54.55,
+  "excluded_invalid_cases": 3,
+  "invalid_case_breakdown": {
+    "expected_label_mismatch": 2,
+    "unreadable_in_frame": 1
+  },
+  "validation_mode": "classic_only",
+  "vision": {
+    "enabled": false,
+    "available": false,
+    "mode": "classic_only",
+    "model": "gpt-4.1-mini",
+    "total_calls": 0,
+    "calls_by_zone": {},
+    "failed_calls": 0,
+    "cache_hits": 0,
+    "cache_hits_by_zone": {},
+    "skipped_by_diff": 0,
+    "skipped_by_interval": 0,
+    "skipped_by_mode": 0,
+    "skipped_by_disabled_zone": 0,
+    "skipped_by_zone": {},
+    "estimated_input_tokens": 0,
+    "estimated_output_tokens": 0,
+    "estimated_cost_total": 0.0,
+    "estimated_cost_by_zone": {}
+  },
+  "field_group_accuracy": {
+    "players_left": {
+      "accuracy": 0.0,
+      "matched": 0,
+      "mismatched": 1,
+      "missing": 0,
+      "total": 1
+    },
+    "seats[*].nick": {
+      "accuracy": 38.5,
+      "matched": 5,
+      "mismatched": 8,
+      "missing": 0,
+      "total": 13
+    },
+    "seats[*].stack_chips": {
+      "accuracy": 50.0,
+      "matched": 8,
+      "mismatched": 8,
+      "missing": 0,
+      "total": 16
+    },
+    "pot_chips": {
+      "accuracy": 0.0,
+      "matched": 0,
+      "mismatched": 1,
+      "missing": 0,
+      "total": 1
+    }
+  },
+  "field_accuracy": {
+    "table_size_max": {
+      "accuracy": 100.0,
+      "matched": 1,
+      "mismatched": 0,
+      "missing": 0,
+      "total": 1
+    },
+    "paid_places": {
+      "accuracy": 100.0,
+      "matched": 1,
+      "mismatched": 0,
+      "missing": 0,
+      "total": 1
+    },
+    "stage_code": {
+      "accuracy": 100.0,
+      "matched": 1,
+      "mismatched": 0,
+      "missing": 0,
+      "total": 1
+    },
+    "stage_color_code": {
+      "accuracy": 100.0,
+      "matched": 1,
+      "mismatched": 0,
+      "missing": 0,
+      "total": 1
+    },
+    "shown_cards_count": {
+      "accuracy": 100.0,
+      "matched": 1,
+      "mismatched": 0,
+      "missing": 0,
+      "total": 1
+    },
+    "seats[1].nick": {
+      "accuracy": 50.0,
+      "matched": 1,
+      "mismatched": 1,
+      "missing": 0,
+      "total": 2
+    },
+    "seats[1].stack_chips": {
+      "accuracy": 50.0,
+      "matched": 1,
+      "mismatched": 1,
+      "missing": 0,
+      "total": 2
+    },
+    "seats[2].stack_chips": {
+      "accuracy": 50.0,
+      "matched": 1,
+      "mismatched": 1,
+      "missing": 0,
+      "total": 2
+    },
+    "seats[3].nick": {
+      "accuracy": 50.0,
+      "matched": 1,
+      "mismatched": 1,
+      "missing": 0,
+      "total": 2
+    },
+    "seats[3].stack_chips": {
+      "accuracy": 50.0,
+      "matched": 1,
+      "mismatched": 1,
+      "missing": 0,
+      "total": 2
+    },
+    "seats[4].nick": {
+      "accuracy": 50.0,
+      "matched": 1,
+      "mismatched": 1,
+      "missing": 0,
+      "total": 2
+    },
+    "seats[4].stack_chips": {
+      "accuracy": 50.0,
+      "matched": 1,
+      "mismatched": 1,
+      "missing": 0,
+      "total": 2
+    },
+    "seats[5].stack_chips": {
+      "accuracy": 50.0,
+      "matched": 1,
+      "mismatched": 1,
+      "missing": 0,
+      "total": 2
+    },
+    "seats[6].stack_chips": {
+      "accuracy": 50.0,
+      "matched": 1,
+      "mismatched": 1,
+      "missing": 0,
+      "total": 2
+    },
+    "seats[7].nick": {
+      "accuracy": 50.0,
+      "matched": 1,
+      "mismatched": 1,
+      "missing": 0,
+      "total": 2
+    },
+    "seats[7].stack_chips": {
+      "accuracy": 50.0,
+      "matched": 1,
+      "mismatched": 1,
+      "missing": 0,
+      "total": 2
+    },
+    "seats[8].nick": {
+      "accuracy": 50.0,
+      "matched": 1,
+      "mismatched": 1,
+      "missing": 0,
+      "total": 2
+    },
+    "seats[8].stack_chips": {
+      "accuracy": 50.0,
+      "matched": 1,
+      "mismatched": 1,
+      "missing": 0,
+      "total": 2
+    },
+    "players_left": {
+      "accuracy": 0.0,
+      "matched": 0,
+      "mismatched": 1,
+      "missing": 0,
+      "total": 1
+    },
+    "pot_chips": {
+      "accuracy": 0.0,
+      "matched": 0,
+      "mismatched": 1,
+      "missing": 0,
+      "total": 1
+    },
+    "seats[2].nick": {
+      "accuracy": 0.0,
+      "matched": 0,
+      "mismatched": 1,
+      "missing": 0,
+      "total": 1
+    },
+    "seats[5].nick": {
+      "accuracy": 0.0,
+      "matched": 0,
+      "mismatched": 1,
+      "missing": 0,
+      "total": 1
+    },
+    "seats[6].nick": {
+      "accuracy": 0.0,
+      "matched": 0,
+      "mismatched": 1,
+      "missing": 0,
+      "total": 1
+    }
+  },
+  "roi_debug_evidence_path": "validation_roi_evidence.json",
+  "frame_results": [
+    {
+      "frame": "chat_right_8max_01.png",
+      "accuracy": 78.3,
+      "matched_count": 18,
+      "mismatched_count": 18,
+      "missing_count": 0,
+      "parser_error": null,
+      "mismatched_details": [
+        {
+          "field": "players_left",
+          "expected": 170,
+          "actual": 3010,
+          "benchmark_valid": false,
+          "category": "expected_label_mismatch"
+        },
+        {
+          "field": "pot_chips",
+          "expected": "1000",
+          "actual": null,
+          "benchmark_valid": false,
+          "category": "unreadable_in_frame"
+        },
+        {
+          "field": "seats[1].nick",
+          "expected": "manskii008",
+          "actual": "manskii008",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[1].stack_chips",
+          "expected": 116082,
+          "actual": 116082,
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[2].nick",
+          "expected": "anafim",
+          "actual": "eae",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[2].stack_chips",
+          "expected": 47885,
+          "actual": 47885,
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[3].nick",
+          "expected": "sobur1990",
+          "actual": "sobur1990",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[3].stack_chips",
+          "expected": 88610,
+          "actual": 88610,
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[4].nick",
+          "expected": "ifk",
+          "actual": "ifk",
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        },
+        {
+          "field": "seats[4].stack_chips",
+          "expected": 8670,
+          "actual": 8670,
+          "benchmark_valid": true,
+          "category": "readable_and_wrong"
+        }
+      ]
+    }
+  ]
+}
