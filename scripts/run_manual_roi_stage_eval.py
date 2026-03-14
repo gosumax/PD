@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import json
 import os
 import re
@@ -30,6 +31,7 @@ def force_runtime(manual_roi_path: str, manual_seat_roi_path: str, *, transition
     os.environ["MANUAL_NICK_ROI_PATH"] = manual_roi_path
     os.environ["ENABLE_MANUAL_SEAT_ROI_OVERRIDE"] = "1"
     os.environ["MANUAL_SEAT_ROI_PATH"] = manual_seat_roi_path
+    os.environ["REQUIRE_UNIFIED_MANUAL_ROI_1920"] = "1"
     os.environ["ENABLE_NICK_LATENCY_PROFILE"] = "1"
     os.environ["SAVE_NICK_DEBUG_RAW_OCR"] = "1"
     os.environ["NICK_ROUTE_MODE"] = "fast"
@@ -102,6 +104,10 @@ def force_runtime(manual_roi_path: str, manual_seat_roi_path: str, *, transition
     os.environ["ACTION_CHANGE_DELTA"] = "0.032"
     os.environ["ACTION_FORCE_INTERVAL"] = "40"
     os.environ["ACTION_OVERLAY_REFRESH_COOLDOWN"] = "2"
+    os.environ["NICK_CYRILLIC_OVERLAY_RETRY_COOLDOWN"] = "5"
+    os.environ["NICK_CYRILLIC_OVERLAY_RETRY_EXTRA"] = "3"
+    os.environ["STACK_CYRILLIC_OVERLAY_RETRY_COOLDOWN"] = "5"
+    os.environ["STACK_CYRILLIC_OVERLAY_RETRY_EXTRA"] = "3"
     os.environ["ENABLE_CHAT_READ_ON_CHANGE"] = "1"
     os.environ["CHAT_CHANGE_DELTA_CLASSIC"] = "0.014"
     os.environ["CHAT_FORCE_INTERVAL_CLASSIC"] = "3"
@@ -197,11 +203,34 @@ def extend_unique_rows(dst: List[Dict[str, Any]], src: List[Dict[str, Any]], *, 
         dst.append(dict(row))
 
 
+def normalize_unmatched_group_key(line: str) -> str:
+    out = str(line or "").strip().lower()
+    if not out:
+        return ""
+    out = re.sub(r"#\s*\d{3,}", "# {hand_id}", out)
+    out = re.sub(r"\d[\d\s.,]*", "{amount}", out)
+    out = re.sub(r"[^a-zа-я0-9{}#/\s]+", " ", out, flags=re.IGNORECASE)
+    out = re.sub(r"\s+", " ", out).strip()
+    tokens = [tok for tok in out.split(" ") if tok]
+    if not tokens:
+        return ""
+    keep: List[str] = []
+    for tok in tokens:
+        if tok in {"{amount}", "{hand_id}"}:
+            keep.append(tok)
+            continue
+        if len(tok) >= 3:
+            keep.append(tok)
+    if not keep:
+        keep = tokens
+    return " ".join(keep[:12])
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Run manual-ROI stage eval on fixed comparable keyframes.")
     ap.add_argument("--keyframes-dir", default="debug/manual_roi_perf_tuning/after/probe_full/2026-03-09 00-09-34/keyframes")
-    ap.add_argument("--manual-roi-path", default="config/manual_nick_roi_8max_1920x1080.json")
-    ap.add_argument("--manual-seat-roi-path", default="config/manual_seat_roi_8max_1920x1080.json")
+    ap.add_argument("--manual-roi-path", default="config/manual_roi_8max_1920x1080.json")
+    ap.add_argument("--manual-seat-roi-path", default="config/manual_roi_8max_1920x1080.json")
     ap.add_argument("--out", default="debug/manual_roi_stage9_full_eval/report.json")
     ap.add_argument("--debug-dir", default="debug/manual_roi_stage9_full_eval/parser_debug")
     ap.add_argument("--debug-mode", action="store_true", help="Enable parser debug artifact dumps.")
@@ -298,8 +327,16 @@ def main() -> int:
         "chat_ocr_skipped_read_on_change",
         "chat_read_on_change_skipped_count",
         "chat_cache_reuse_count",
+        "chat_ocr_ms",
+        "chat_normalization_ms",
+        "chat_line_diffing_ms",
+        "chat_pattern_matching_ms",
+        "chat_extraction_ms",
+        "chat_processing_total_ms",
         "chat_new_lines_count",
+        "chat_first_seen_lines_count",
         "chat_duplicate_lines_skipped_count",
+        "chat_parse_cache_reuse_count",
         "chat_pattern_matched_count",
         "chat_pattern_unmatched_count",
         "chat_nick_matched_known_count",
@@ -310,6 +347,14 @@ def main() -> int:
         "chat_win_event_count",
         "chat_targeted_retry_attempts",
         "chat_targeted_retry_success",
+    }
+    tracked_prof_float = {
+        "chat_ocr_ms",
+        "chat_normalization_ms",
+        "chat_line_diffing_ms",
+        "chat_pattern_matching_ms",
+        "chat_extraction_ms",
+        "chat_processing_total_ms",
     }
     prof_acc_dict: Dict[str, Dict[str, int]] = {
         "early_stable_promoted_by_seat": {},
@@ -333,10 +378,15 @@ def main() -> int:
     stack_transition_rows: List[Dict[str, Any]] = []
     frame_rows: List[Dict[str, Any]] = []
     chat_pattern_name_acc: Dict[str, int] = {}
+    chat_unmatched_reason_counts: Dict[str, int] = {}
+    chat_unmatched_line_counter: Dict[str, int] = {}
+    chat_unmatched_line_samples: Dict[str, Dict[str, Any]] = {}
     chat_examples_matched: List[Dict[str, Any]] = []
     chat_examples_unmatched: List[Dict[str, Any]] = []
+    chat_examples_unmatched_detailed: List[Dict[str, Any]] = []
     chat_examples_normalized_vs_raw: List[Dict[str, Any]] = []
     chat_examples_unresolved_nick: List[Dict[str, Any]] = []
+    chat_examples_nick_matched_known: List[Dict[str, Any]] = []
     chat_examples_bad_ocr: List[Dict[str, Any]] = []
 
     for i, fp in enumerate(keyframes, 1):
@@ -377,12 +427,26 @@ def main() -> int:
 
         prof = fr.parser_meta.nick_profile or {}
         for k in tracked_prof:
-            prof_acc[k] = int(prof_acc.get(k, 0) or 0) + int(prof.get(k, 0) or 0)
+            if k in tracked_prof_float:
+                prof_acc[k] = float(prof_acc.get(k, 0.0) or 0.0) + float(prof.get(k, 0.0) or 0.0)
+            else:
+                prof_acc[k] = int(prof_acc.get(k, 0) or 0) + int(prof.get(k, 0) or 0)
         for pname, cnt in (prof.get("matched_by_pattern_name") or {}).items():
             key = str(pname)
             chat_pattern_name_acc[key] = int(chat_pattern_name_acc.get(key, 0) or 0) + int(cnt or 0)
+        for reason, cnt in (prof.get("chat_unmatched_reason_counts") or {}).items():
+            key = str(reason)
+            chat_unmatched_reason_counts[key] = int(chat_unmatched_reason_counts.get(key, 0) or 0) + int(cnt or 0)
+        for norm_line, cnt in (prof.get("chat_unmatched_line_counter") or {}).items():
+            key = str(norm_line)
+            chat_unmatched_line_counter[key] = int(chat_unmatched_line_counter.get(key, 0) or 0) + int(cnt or 0)
+        for norm_line, sample in (prof.get("chat_unmatched_line_samples") or {}).items():
+            key = str(norm_line)
+            if key not in chat_unmatched_line_samples and isinstance(sample, dict):
+                chat_unmatched_line_samples[key] = dict(sample)
         extend_unique_rows(chat_examples_matched, list(prof.get("chat_examples_matched") or []), limit=20)
         extend_unique_rows(chat_examples_unmatched, list(prof.get("chat_examples_unmatched") or []), limit=20)
+        extend_unique_rows(chat_examples_unmatched_detailed, list(prof.get("chat_examples_unmatched_detailed") or []), limit=40)
         extend_unique_rows(
             chat_examples_normalized_vs_raw,
             list(prof.get("chat_examples_normalized_vs_raw") or []),
@@ -391,6 +455,11 @@ def main() -> int:
         extend_unique_rows(
             chat_examples_unresolved_nick,
             list(prof.get("chat_examples_unresolved_nick") or []),
+            limit=20,
+        )
+        extend_unique_rows(
+            chat_examples_nick_matched_known,
+            list(prof.get("chat_examples_nick_matched_known") or []),
             limit=20,
         )
         extend_unique_rows(
@@ -604,7 +673,9 @@ def main() -> int:
     chat_read_on_change_skipped_count = int(prof_acc.get("chat_read_on_change_skipped_count", 0) or 0)
     chat_cache_reuse_count = int(prof_acc.get("chat_cache_reuse_count", 0) or 0)
     chat_new_lines_count = int(prof_acc.get("chat_new_lines_count", 0) or 0)
+    chat_first_seen_lines_count = int(prof_acc.get("chat_first_seen_lines_count", 0) or 0)
     chat_duplicate_lines_skipped_count = int(prof_acc.get("chat_duplicate_lines_skipped_count", 0) or 0)
+    chat_parse_cache_reuse_count = int(prof_acc.get("chat_parse_cache_reuse_count", 0) or 0)
     chat_pattern_matched_count = int(prof_acc.get("chat_pattern_matched_count", 0) or 0)
     chat_pattern_unmatched_count = int(prof_acc.get("chat_pattern_unmatched_count", 0) or 0)
     chat_nick_matched_known_count = int(prof_acc.get("chat_nick_matched_known_count", 0) or 0)
@@ -615,6 +686,65 @@ def main() -> int:
     chat_win_event_count = int(prof_acc.get("chat_win_event_count", 0) or 0)
     chat_targeted_retry_attempts = int(prof_acc.get("chat_targeted_retry_attempts", 0) or 0)
     chat_targeted_retry_success = int(prof_acc.get("chat_targeted_retry_success", 0) or 0)
+    chat_ocr_ms = float(prof_acc.get("chat_ocr_ms", 0.0) or 0.0)
+    chat_normalization_ms = float(prof_acc.get("chat_normalization_ms", 0.0) or 0.0)
+    chat_line_diffing_ms = float(prof_acc.get("chat_line_diffing_ms", 0.0) or 0.0)
+    chat_pattern_matching_ms = float(prof_acc.get("chat_pattern_matching_ms", 0.0) or 0.0)
+    chat_extraction_ms = float(prof_acc.get("chat_extraction_ms", 0.0) or 0.0)
+    chat_processing_total_ms = float(prof_acc.get("chat_processing_total_ms", 0.0) or 0.0)
+
+    chat_unmatched_group_counter: Counter[str] = Counter()
+    chat_unmatched_group_samples: Dict[str, Dict[str, Any]] = {}
+    for norm_line, cnt in chat_unmatched_line_counter.items():
+        sample = dict(chat_unmatched_line_samples.get(norm_line) or {})
+        intent = str(sample.get("probable_intent") or "unknown").strip().lower()
+        reason = str(sample.get("unmatched_reason") or "template_not_covered").strip().lower()
+        signature = normalize_unmatched_group_key(norm_line)
+        if not signature:
+            continue
+        if len(signature) > 140:
+            signature = f"{signature[:140]}..."
+        group_key = f"{intent}::{reason}::{signature}"
+        hit = int(cnt or 0)
+        chat_unmatched_group_counter[group_key] += hit
+        prev = chat_unmatched_group_samples.get(group_key)
+        if prev is None or int(prev.get("source_count", 0) or 0) < hit:
+            chat_unmatched_group_samples[group_key] = {
+                "source_count": hit,
+                "probable_intent": intent,
+                "unmatched_reason": reason,
+                "signature": signature,
+                "raw_line": str(sample.get("raw_line") or ""),
+                "normalized_line": str(sample.get("normalized_line") or norm_line),
+            }
+    top_unmatched_pattern_groups: List[Dict[str, Any]] = []
+    for group_key, cnt in chat_unmatched_group_counter.most_common(25):
+        sample = dict(chat_unmatched_group_samples.get(group_key) or {})
+        top_unmatched_pattern_groups.append(
+            {
+                "group_key": str(sample.get("signature") or group_key),
+                "count": int(cnt or 0),
+                "raw_line_sample": str(sample.get("raw_line") or ""),
+                "normalized_line_sample": str(sample.get("normalized_line") or ""),
+                "probable_intended_meaning": str(sample.get("probable_intent") or ""),
+                "why_matcher_failed": str(sample.get("unmatched_reason") or ""),
+            }
+        )
+
+    chat_latency_breakdown = {
+        "chat_ocr_ms_total": round(float(chat_ocr_ms), 3),
+        "chat_normalization_ms_total": round(float(chat_normalization_ms), 3),
+        "chat_line_diffing_ms_total": round(float(chat_line_diffing_ms), 3),
+        "chat_pattern_matching_ms_total": round(float(chat_pattern_matching_ms), 3),
+        "chat_extraction_ms_total": round(float(chat_extraction_ms), 3),
+        "chat_processing_total_ms": round(float(chat_processing_total_ms), 3),
+        "chat_ocr_ms_per_frame": round(float(chat_ocr_ms / max(1, frames_parsed)), 3),
+        "chat_normalization_ms_per_frame": round(float(chat_normalization_ms / max(1, frames_parsed)), 3),
+        "chat_line_diffing_ms_per_frame": round(float(chat_line_diffing_ms / max(1, frames_parsed)), 3),
+        "chat_pattern_matching_ms_per_frame": round(float(chat_pattern_matching_ms / max(1, frames_parsed)), 3),
+        "chat_extraction_ms_per_frame": round(float(chat_extraction_ms / max(1, frames_parsed)), 3),
+        "chat_processing_ms_per_frame": round(float(chat_processing_total_ms / max(1, frames_parsed)), 3),
+    }
     stack_ocr_success_rate = round(float(stack_ocr_success / max(1, stack_ocr_attempts)), 4)
     action_ocr_success_rate = round(float(action_ocr_success / max(1, action_ocr_attempts)), 4)
     chat_ocr_success_rate = round(float(chat_ocr_success / max(1, chat_ocr_attempts)), 4)
@@ -693,7 +823,9 @@ def main() -> int:
             "chat_read_on_change_skipped_count": chat_read_on_change_skipped_count,
             "chat_cache_reuse_count": chat_cache_reuse_count,
             "chat_new_lines_count": chat_new_lines_count,
+            "chat_first_seen_lines_count": chat_first_seen_lines_count,
             "chat_duplicate_lines_skipped_count": chat_duplicate_lines_skipped_count,
+            "chat_parse_cache_reuse_count": chat_parse_cache_reuse_count,
             "chat_pattern_matched_count": chat_pattern_matched_count,
             "chat_pattern_unmatched_count": chat_pattern_unmatched_count,
             "matched_by_pattern_name": chat_pattern_name_acc,
@@ -705,14 +837,24 @@ def main() -> int:
             "chat_win_event_count": chat_win_event_count,
             "chat_targeted_retry_attempts": chat_targeted_retry_attempts,
             "chat_targeted_retry_success": chat_targeted_retry_success,
+            "chat_unmatched_reason_counts": chat_unmatched_reason_counts,
+            "top_unmatched_pattern_groups": top_unmatched_pattern_groups,
+            "chat_latency_breakdown_ms": chat_latency_breakdown,
         },
         "chat_examples": {
             "matched": chat_examples_matched,
             "unmatched": chat_examples_unmatched,
+            "unmatched_detailed": chat_examples_unmatched_detailed,
             "normalized_vs_raw": chat_examples_normalized_vs_raw,
             "unresolved_nick": chat_examples_unresolved_nick,
+            "nick_matched_known": chat_examples_nick_matched_known,
             "bad_ocr": chat_examples_bad_ocr,
         },
+        "chat_root_cause_analysis": {
+            "unmatched_reason_counts": chat_unmatched_reason_counts,
+            "top_unmatched_pattern_groups": top_unmatched_pattern_groups,
+        },
+        "chat_latency_breakdown_ms": chat_latency_breakdown,
         "stack_by_seat": stack_by_seat,
         "stack_filter_loss": stack_filter_loss,
         "stack_missing_reason_counts": stack_missing_reason_counts,
@@ -787,10 +929,18 @@ def main() -> int:
             "chat_ocr_success_rate": chat_ocr_success_rate,
             "chat_ocr_reused_cache": int(prof_acc.get("chat_ocr_reused_cache", 0) or 0),
             "chat_ocr_skipped_read_on_change": int(prof_acc.get("chat_ocr_skipped_read_on_change", 0) or 0),
+            "chat_ocr_ms": round(float(chat_ocr_ms), 3),
+            "chat_normalization_ms": round(float(chat_normalization_ms), 3),
+            "chat_line_diffing_ms": round(float(chat_line_diffing_ms), 3),
+            "chat_pattern_matching_ms": round(float(chat_pattern_matching_ms), 3),
+            "chat_extraction_ms": round(float(chat_extraction_ms), 3),
+            "chat_processing_total_ms": round(float(chat_processing_total_ms), 3),
             "chat_read_on_change_skipped_count": chat_read_on_change_skipped_count,
             "chat_cache_reuse_count": chat_cache_reuse_count,
             "chat_new_lines_count": chat_new_lines_count,
+            "chat_first_seen_lines_count": chat_first_seen_lines_count,
             "chat_duplicate_lines_skipped_count": chat_duplicate_lines_skipped_count,
+            "chat_parse_cache_reuse_count": chat_parse_cache_reuse_count,
             "chat_pattern_matched_count": chat_pattern_matched_count,
             "chat_pattern_unmatched_count": chat_pattern_unmatched_count,
             "matched_by_pattern_name": chat_pattern_name_acc,
@@ -802,10 +952,16 @@ def main() -> int:
             "chat_win_event_count": chat_win_event_count,
             "chat_targeted_retry_attempts": chat_targeted_retry_attempts,
             "chat_targeted_retry_success": chat_targeted_retry_success,
+            "chat_unmatched_reason_counts": chat_unmatched_reason_counts,
+            "chat_unmatched_line_counter": chat_unmatched_line_counter,
+            "chat_unmatched_line_samples": chat_unmatched_line_samples,
+            "top_unmatched_pattern_groups": top_unmatched_pattern_groups,
             "chat_examples_matched": chat_examples_matched,
             "chat_examples_unmatched": chat_examples_unmatched,
+            "chat_examples_unmatched_detailed": chat_examples_unmatched_detailed,
             "chat_examples_normalized_vs_raw": chat_examples_normalized_vs_raw,
             "chat_examples_unresolved_nick": chat_examples_unresolved_nick,
+            "chat_examples_nick_matched_known": chat_examples_nick_matched_known,
             "chat_examples_bad_ocr": chat_examples_bad_ocr,
         },
         "transition_summary": {

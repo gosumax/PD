@@ -1,0 +1,287 @@
+{
+  "schema_version": 1,
+  "spec": "logic_fallback_inference_step2",
+  "table_size": "8max",
+  "resolution": {
+    "width": 1920,
+    "height": 1080
+  },
+  "required_minimum": {
+    "global": [
+      "pot_main_value",
+      "street_indicator_area"
+    ],
+    "per_seat": [
+      "seat_bet_amount_roi",
+      "seat_sb_marker_roi",
+      "seat_bb_marker_roi"
+    ]
+  },
+  "global": {
+    "pot_main_value": [
+      688,
+      314,
+      845,
+      355
+    ],
+    "street_indicator_area": [
+      906,
+      60,
+      935,
+      91
+    ],
+    "hand_start_anchor_area": null,
+    "blind_value_area": null,
+    "button_marker_roi": null
+  },
+  "seats": {
+    "seat1": {
+      "seat_bet_amount_roi": [
+        792,
+        283,
+        868,
+        313
+      ],
+      "seat_sb_marker_roi": [
+        792,
+        283,
+        868,
+        313
+      ],
+      "seat_bb_marker_roi": [
+        792,
+        283,
+        868,
+        313
+      ],
+      "seat_action_highlight_roi": [
+        792,
+        283,
+        868,
+        313
+      ],
+      "seat_cards_presence_roi": null,
+      "seat_stack_roi": null,
+      "seat_dealer_button_roi": null,
+      "seat_all_in_marker_roi": null,
+      "seat_fold_visual_state_roi": null
+    },
+    "seat2": {
+      "seat_bet_amount_roi": [
+        1035,
+        332,
+        1111,
+        362
+      ],
+      "seat_sb_marker_roi": [
+        1035,
+        332,
+        1111,
+        362
+      ],
+      "seat_bb_marker_roi": [
+        1035,
+        332,
+        1111,
+        362
+      ],
+      "seat_action_highlight_roi": [
+        1035,
+        332,
+        1111,
+        362
+      ],
+      "seat_cards_presence_roi": null,
+      "seat_stack_roi": null,
+      "seat_dealer_button_roi": null,
+      "seat_all_in_marker_roi": null,
+      "seat_fold_visual_state_roi": null
+    },
+    "seat3": {
+      "seat_bet_amount_roi": [
+        1186,
+        479,
+        1262,
+        509
+      ],
+      "seat_sb_marker_roi": [
+        1186,
+        479,
+        1262,
+        509
+      ],
+      "seat_bb_marker_roi": [
+        1186,
+        479,
+        1262,
+        509
+      ],
+      "seat_action_highlight_roi": [
+        1186,
+        479,
+        1262,
+        509
+      ],
+      "seat_cards_presence_roi": null,
+      "seat_stack_roi": null,
+      "seat_dealer_button_roi": null,
+      "seat_all_in_marker_roi": null,
+      "seat_fold_visual_state_roi": null
+    },
+    "seat4": {
+      "seat_bet_amount_roi": [
+        1033,
+        638,
+        1109,
+        668
+      ],
+      "seat_sb_marker_roi": [
+        1033,
+        638,
+        1109,
+        668
+      ],
+      "seat_bb_marker_roi": [
+        1033,
+        638,
+        1109,
+        668
+      ],
+      "seat_action_highlight_roi": [
+        1033,
+        638,
+        1109,
+        668
+      ],
+      "seat_cards_presence_roi": null,
+      "seat_stack_roi": null,
+      "seat_dealer_button_roi": null,
+      "seat_all_in_marker_roi": null,
+      "seat_fold_visual_state_roi": null
+    },
+    "seat5": {
+      "seat_bet_amount_roi": [
+        792,
+        683,
+        868,
+        713
+      ],
+      "seat_sb_marker_roi": [
+        792,
+        683,
+        868,
+        713
+      ],
+      "seat_bb_marker_roi": [
+        792,
+        683,
+        868,
+        713
+      ],
+      "seat_action_highlight_roi": [
+        792,
+        683,
+        868,
+        713
+      ],
+      "seat_cards_presence_roi": null,
+      "seat_stack_roi": null,
+      "seat_dealer_button_roi": null,
+      "seat_all_in_marker_roi": null,
+      "seat_fold_visual_state_roi": null
+    },
+    "seat6": {
+      "seat_bet_amount_roi": [
+        553,
+        638,
+        629,
+        668
+      ],
+      "seat_sb_marker_roi": [
+        553,
+        638,
+        629,
+        668
+      ],
+      "seat_bb_marker_roi": [
+        553,
+        638,
+        629,
+        668
+      ],
+      "seat_action_highlight_roi": [
+        553,
+        638,
+        629,
+        668
+      ],
+      "seat_cards_presence_roi": null,
+      "seat_stack_roi": null,
+      "seat_dealer_button_roi": null,
+      "seat_all_in_marker_roi": null,
+      "seat_fold_visual_state_roi": null
+    },
+    "seat7": {
+      "seat_bet_amount_roi": [
+        396,
+        482,
+        472,
+        512
+      ],
+      "seat_sb_marker_roi": [
+        396,
+        482,
+        472,
+        512
+      ],
+      "seat_bb_marker_roi": [
+        396,
+        482,
+        472,
+        512
+      ],
+      "seat_action_highlight_roi": [
+        396,
+        482,
+        472,
+        512
+      ],
+      "seat_cards_presence_roi": null,
+      "seat_stack_roi": null,
+      "seat_dealer_button_roi": null,
+      "seat_all_in_marker_roi": null,
+      "seat_fold_visual_state_roi": null
+    },
+    "seat8": {
+      "seat_bet_amount_roi": [
+        553,
+        332,
+        629,
+        362
+      ],
+      "seat_sb_marker_roi": [
+        553,
+        332,
+        629,
+        362
+      ],
+      "seat_bb_marker_roi": [
+        553,
+        332,
+        629,
+        362
+      ],
+      "seat_action_highlight_roi": [
+        553,
+        332,
+        629,
+        362
+      ],
+      "seat_cards_presence_roi": null,
+      "seat_stack_roi": null,
+      "seat_dealer_button_roi": null,
+      "seat_all_in_marker_roi": null,
+      "seat_fold_visual_state_roi": null
+    }
+  }
+}

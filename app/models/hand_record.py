@@ -169,6 +169,8 @@ class HandRecord(BaseModel):
     chat_events: List[ChatEvent] = Field(default_factory=list)
     canonical_events: List[Dict[str, Any]] = Field(default_factory=list)
     hand_timeline: Dict[str, Any] = Field(default_factory=dict)
+    assembled_hands: List[Dict[str, Any]] = Field(default_factory=list)
+    hand_assembly_report: Dict[str, Any] = Field(default_factory=dict)
     
     # Board
     board: List[str] = Field(default_factory=list)

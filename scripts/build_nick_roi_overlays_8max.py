@@ -17,6 +17,28 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.config.settings import load_vision_settings
 from app.parsers.frame_parser import FrameParser
 
+DEFAULT_MANUAL_NICK_ROI_PATH = "config/manual_roi_8max_1920x1080.json"
+DEFAULT_MANUAL_SEAT_ROI_PATH = "config/manual_roi_8max_1920x1080.json"
+
+
+def _is_unified_manual_roi(path: str) -> bool:
+    p = Path(path)
+    if not p.exists():
+        return False
+    try:
+        payload = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return False
+    return isinstance(payload, dict) and isinstance(payload.get("seats"), dict)
+
+
+def resolve_manual_paths(manual_roi_path: str, manual_seat_roi_path: str) -> Tuple[str, str]:
+    nick_path = str(manual_roi_path or DEFAULT_MANUAL_NICK_ROI_PATH)
+    seat_path = str(manual_seat_roi_path or DEFAULT_MANUAL_SEAT_ROI_PATH)
+    if seat_path == DEFAULT_MANUAL_SEAT_ROI_PATH and nick_path != DEFAULT_MANUAL_NICK_ROI_PATH and _is_unified_manual_roi(nick_path):
+        seat_path = nick_path
+    return nick_path, seat_path
+
 
 def _roi_rows(parser: FrameParser, image) -> Tuple[List[Dict[str, Any]], str, str]:
     parser._select_roi_template_for_image(image)
@@ -135,6 +157,8 @@ def main() -> int:
     ap.add_argument("--step-sec", type=float, default=8.0)
     ap.add_argument("--keyframes", type=int, default=4)
     ap.add_argument("--enlarge-scale", type=float, default=1.6)
+    ap.add_argument("--manual-roi-path", default=DEFAULT_MANUAL_NICK_ROI_PATH)
+    ap.add_argument("--manual-seat-roi-path", default=DEFAULT_MANUAL_SEAT_ROI_PATH)
     args = ap.parse_args()
 
     out_dir = Path(args.out_dir)
@@ -142,7 +166,16 @@ def main() -> int:
     keyframes_dir = out_dir / "keyframes"
     keyframes_dir.mkdir(parents=True, exist_ok=True)
 
-    parser = FrameParser(roi_template_path="roi-template-v2.json", debug_mode=False, vision_settings=load_vision_settings())
+    manual_roi_path, manual_seat_roi_path = resolve_manual_paths(args.manual_roi_path, args.manual_seat_roi_path)
+    parser = FrameParser(
+        roi_template_path="roi-template-v2.json",
+        debug_mode=False,
+        vision_settings=load_vision_settings(),
+        manual_nick_roi_path=manual_roi_path,
+        enable_manual_nick_roi_override=True,
+        manual_seat_roi_path=manual_seat_roi_path,
+        enable_manual_seat_roi_override=True,
+    )
 
     ref_path = Path(args.reference)
     ref_img = cv2.imread(str(ref_path))
@@ -166,6 +199,8 @@ def main() -> int:
         "reference": args.reference,
         "step_sec": args.step_sec,
         "keyframes_requested": args.keyframes,
+        "manual_roi_path": manual_roi_path,
+        "manual_seat_roi_path": manual_seat_roi_path,
         "reference_entry": ref_entry,
         "keyframes": key_entries,
     }

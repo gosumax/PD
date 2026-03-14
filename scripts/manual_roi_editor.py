@@ -25,8 +25,10 @@ from app.config.settings import load_vision_settings
 from app.parsers.frame_parser import FrameParser
 from app.roi.manual_table_roi import (
     ALL_SEAT_FIELDS,
+    OPTIONAL_GLOBAL_FIELDS,
     SUPPORTED_SEATS,
     extract_chat_rois,
+    extract_global_rois,
     extract_nick_rois,
     extract_seat_zone_rois,
     load_manual_table_roi,
@@ -43,12 +45,13 @@ TYPE_COLORS = {
     "nick": (0, 255, 0),
     "stack": (0, 200, 255),
     "chat": (255, 0, 255),
+    "global": (0, 128, 255),
 }
 
 
 @dataclass
 class Target:
-    scope: str  # seat | chat
+    scope: str  # seat | chat | global
     key: str
     seat_no: int = 0
     required: bool = False
@@ -57,6 +60,8 @@ class Target:
     def id(self) -> str:
         if self.scope == "seat":
             return f"seat{self.seat_no}.{self.key}"
+        if self.scope == "global":
+            return f"global.{self.key}"
         return f"chat.{self.key}"
 
 
@@ -113,7 +118,7 @@ def load_template_baseline(
     image,
     roi_template_path: str,
     chat_zone_name: str,
-) -> Tuple[Dict[int, Dict[str, Optional[Rect]]], Dict[str, Optional[Rect]]]:
+) -> Tuple[Dict[int, Dict[str, Optional[Rect]]], Dict[str, Optional[Rect]], Dict[str, Optional[Rect]]]:
     parser = FrameParser(
         roi_template_path=roi_template_path,
         debug_mode=False,
@@ -137,7 +142,14 @@ def load_template_baseline(
     if z is None and chat_zone_name == "chat_log":
         z = tpl.get_chat_region("chat_feed")
     chat[chat_zone_name] = _resolve_rect(parser, image, z, anchor="frame")
-    return seats, chat
+
+    global_rois: Dict[str, Optional[Rect]] = {name: None for name in OPTIONAL_GLOBAL_FIELDS}
+    for name in OPTIONAL_GLOBAL_FIELDS:
+        zone = tpl.get_global_zone(name)
+        if zone is None and name == "pot_value":
+            zone = tpl.get_table_region("pot_text_region")
+        global_rois[name] = _resolve_rect(parser, image, zone, anchor="frame")
+    return seats, chat, global_rois
 
 
 def write_overlay_and_report(
@@ -145,6 +157,7 @@ def write_overlay_and_report(
     *,
     seats: Dict[int, Dict[str, Optional[Rect]]],
     chat: Dict[str, Optional[Rect]],
+    global_rois: Dict[str, Optional[Rect]],
     reference_path: Path,
     config_path: Path,
     out_dir: Path,
@@ -184,17 +197,27 @@ def write_overlay_and_report(
         cv2.rectangle(canvas, (x1, y1), (x2, y2), color, 2)
         cv2.putText(canvas, f"chat.{name}", (x1, max(16, y1 - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 1, cv2.LINE_AA)
 
+    for name in OPTIONAL_GLOBAL_FIELDS:
+        rect = global_rois.get(name)
+        if rect is None:
+            continue
+        x1, y1, x2, y2 = rect
+        color = TYPE_COLORS["global"]
+        cv2.rectangle(canvas, (x1, y1), (x2, y2), color, 2)
+        cv2.putText(canvas, f"global.{name}", (x1, max(16, y1 - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, color, 1, cv2.LINE_AA)
+
     overlay_path = out_dir / f"{reference_path.stem}_manual_roi_overlay.png"
     cv2.imwrite(str(overlay_path), canvas)
     report = {
         "reference": str(reference_path),
         "manual_roi_path": str(config_path),
         "overlay_path": str(overlay_path),
-        "roi_types_added": ["nick", "stack", "chat_log"],
+        "roi_types_added": ["nick", "stack", "chat_log", *OPTIONAL_GLOBAL_FIELDS],
         "required": ["nick", "stack", "chat_log"],
-        "optional": [],
+        "optional": list(OPTIONAL_GLOBAL_FIELDS),
         "seats": rows,
         "chat": {"chat_log": chat.get("chat_log")},
+        "global": {name: global_rois.get(name) for name in OPTIONAL_GLOBAL_FIELDS},
     }
     report_path = out_dir / "manual_roi_overlay_report.json"
     report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -210,8 +233,10 @@ class ManualROIEditor:
         overlay_out_dir: Path,
         seats: Dict[int, Dict[str, Optional[Rect]]],
         chat: Dict[str, Optional[Rect]],
+        global_rois: Dict[str, Optional[Rect]],
         baseline_seats: Dict[int, Dict[str, Optional[Rect]]],
         baseline_chat: Dict[str, Optional[Rect]],
+        baseline_global_rois: Dict[str, Optional[Rect]],
         targets: List[Target],
     ) -> None:
         self.image = image
@@ -222,8 +247,10 @@ class ManualROIEditor:
 
         self.seats = seats
         self.chat = chat
+        self.global_rois = global_rois
         self.baseline_seats = baseline_seats
         self.baseline_chat = baseline_chat
+        self.baseline_global_rois = baseline_global_rois
         self.targets = targets
         self.target_index = 0
 
@@ -242,11 +269,15 @@ class ManualROIEditor:
     def _get_rect(self, target: Target) -> Optional[Rect]:
         if target.scope == "seat":
             return self.seats.get(target.seat_no, {}).get(target.key)
+        if target.scope == "global":
+            return self.global_rois.get(target.key)
         return self.chat.get(target.key)
 
     def _set_rect(self, target: Target, rect: Optional[Rect]) -> None:
         if target.scope == "seat":
             self.seats.setdefault(target.seat_no, {k: None for k in ALL_SEAT_FIELDS})[target.key] = rect
+        elif target.scope == "global":
+            self.global_rois[target.key] = rect
         else:
             self.chat[target.key] = rect
 
@@ -376,7 +407,12 @@ class ManualROIEditor:
             if rect is None:
                 continue
             x1, y1, x2, y2 = rect
-            color = TYPE_COLORS["chat" if target.scope == "chat" else target.key]
+            if target.scope == "chat":
+                color = TYPE_COLORS["chat"]
+            elif target.scope == "global":
+                color = TYPE_COLORS["global"]
+            else:
+                color = TYPE_COLORS[target.key]
             selected = idx == self.target_index
             cv2.rectangle(canvas, (x1, y1), (x2, y2), color, 3 if selected else 1)
             label = target.id
@@ -415,11 +451,12 @@ class ManualROIEditor:
         return cv2.resize(canvas, (out_w, out_h), interpolation=cv2.INTER_CUBIC)
 
     def _save(self) -> None:
-        saved = save_manual_table_roi(self.out_path, seats=self.seats, chat=self.chat)
+        saved = save_manual_table_roi(self.out_path, seats=self.seats, chat=self.chat, global_rois=self.global_rois)
         overlay, report = write_overlay_and_report(
             self.image,
             seats=self.seats,
             chat=self.chat,
+            global_rois=self.global_rois,
             reference_path=self.reference_path,
             config_path=saved,
             out_dir=self.overlay_out_dir,
@@ -451,6 +488,8 @@ class ManualROIEditor:
         t = self._current_target()
         if t.scope == "seat":
             self._set_rect(t, self.baseline_seats.get(t.seat_no, {}).get(t.key))
+        elif t.scope == "global":
+            self._set_rect(t, self.baseline_global_rois.get(t.key))
         else:
             self._set_rect(t, self.baseline_chat.get(t.key))
         self.dirty = True
@@ -458,6 +497,7 @@ class ManualROIEditor:
     def _reset_all(self) -> None:
         self.seats = {k: dict(v) for k, v in self.baseline_seats.items()}
         self.chat = dict(self.baseline_chat)
+        self.global_rois = dict(self.baseline_global_rois)
         self.dirty = True
 
     def _next_target(self, step: int) -> None:
@@ -551,12 +591,15 @@ def build_targets() -> List[Target]:
         for seat_no in range(1, SUPPORTED_SEATS + 1):
             targets.append(Target(scope="seat", key=key, seat_no=seat_no, required=True))
     targets.append(Target(scope="chat", key="chat_log", required=True))
+    for key in OPTIONAL_GLOBAL_FIELDS:
+        targets.append(Target(scope="global", key=key, required=False))
     return targets
 
 
 def merge_loaded(
     seats: Dict[int, Dict[str, Optional[Rect]]],
     chat: Dict[str, Optional[Rect]],
+    global_rois: Dict[str, Optional[Rect]],
     loaded_path: Path,
     frame_w: int,
     frame_h: int,
@@ -565,6 +608,7 @@ def merge_loaded(
     nick = extract_nick_rois(loaded)
     seat_zones = extract_seat_zone_rois(loaded)
     chat_loaded = extract_chat_rois(loaded)
+    global_loaded = extract_global_rois(loaded)
     for seat_no, rect in nick.items():
         seats.setdefault(seat_no, {k: None for k in ALL_SEAT_FIELDS})["nick"] = clamp_rect(rect, frame_w, frame_h)
     for seat_no, row in seat_zones.items():
@@ -574,6 +618,8 @@ def merge_loaded(
     chat_log_rect = chat_loaded.get("chat_log")
     if chat_log_rect is not None:
         chat["chat_log"] = clamp_rect(chat_log_rect, frame_w, frame_h)
+    for name, rect in global_loaded.items():
+        global_rois[name] = clamp_rect(rect, frame_w, frame_h)
 
 
 def main() -> int:
@@ -591,10 +637,10 @@ def main() -> int:
         raise FileNotFoundError(reference_path)
     frame_h, frame_w = image.shape[:2]
 
-    seats, chat = load_template_baseline(image, args.roi_template, "chat_log")
+    seats, chat, global_rois = load_template_baseline(image, args.roi_template, "chat_log")
     load_path = Path(args.load) if args.load else Path(args.out)
     if load_path.exists():
-        merge_loaded(seats, chat, load_path, frame_w, frame_h)
+        merge_loaded(seats, chat, global_rois, load_path, frame_w, frame_h)
 
     # Safety defaults for required fields.
     for seat_no in range(1, SUPPORTED_SEATS + 1):
@@ -606,6 +652,17 @@ def main() -> int:
             slot["stack"] = clamp_rect((nick[0], nick[3] + 4, nick[2], nick[3] + 34), frame_w, frame_h)
     if chat.get("chat_log") is None:
         chat["chat_log"] = clamp_rect((frame_w - 420, 40, frame_w - 40, frame_h - 80), frame_w, frame_h)
+    for name in OPTIONAL_GLOBAL_FIELDS:
+        if global_rois.get(name) is not None:
+            continue
+        if name == "players_left":
+            global_rois[name] = clamp_rect((frame_w // 2 - 30, 150, frame_w // 2 + 30, 190), frame_w, frame_h)
+        elif name == "paid_places":
+            global_rois[name] = clamp_rect((frame_w - 760, 0, frame_w - 520, 50), frame_w, frame_h)
+        elif name == "stage_color_banner":
+            global_rois[name] = clamp_rect((frame_w // 2 - 40, 0, frame_w // 2 + 40, 56), frame_w, frame_h)
+        elif name == "pot_value":
+            global_rois[name] = clamp_rect((frame_w // 2 - 80, frame_h // 2 - 30, frame_w // 2 + 80, frame_h // 2 + 20), frame_w, frame_h)
 
     targets = build_targets()
     editor = ManualROIEditor(
@@ -615,14 +672,16 @@ def main() -> int:
         overlay_out_dir=Path(args.overlay_out_dir),
         seats={k: dict(v) for k, v in seats.items()},
         chat=dict(chat),
+        global_rois=dict(global_rois),
         baseline_seats={k: dict(v) for k, v in seats.items()},
         baseline_chat=dict(chat),
+        baseline_global_rois=dict(global_rois),
         targets=targets,
     )
     print(f"[manual-roi] reference={reference_path}")
     print(f"[manual-roi] load={load_path} (exists={load_path.exists()})")
     print(f"[manual-roi] out={args.out}")
-    print("[manual-roi] mode=minimal (seat.nick, seat.stack, chat.chat_log)")
+    print("[manual-roi] mode=manual (seat.nick, seat.stack, chat.chat_log, global.*)")
     print("[manual-roi] Press 'h' for controls.")
     return editor.run()
 

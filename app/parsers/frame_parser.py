@@ -42,10 +42,25 @@ from app.roi.manual_seat_roi import (
     load_manual_chat_roi,
     load_manual_seat_roi,
 )
+from app.roi.manual_table_roi import (
+    DEFAULT_MANUAL_TABLE_ROI_PATH,
+    extract_chat_rois,
+    extract_global_rois,
+    extract_nick_rois,
+    extract_seat_zone_rois,
+    load_manual_table_roi,
+    apply_manual_global_roi_to_template,
+)
 from app.ocr.ocr_engine import OCREngine, parse_number, parse_int
 from app.debug.debug_writer import DebugWriter
 from app.parsers.chat_parser import ChatParser
+from app.parsers.chat_reconstruction import ChatBlockReconstructor
 from app.vision.pipeline import VisionPipeline
+from app.roi.chat_blocks import (
+    ChatBlock,
+    DEFAULT_CHAT_BLOCKS_CONFIG_PATH,
+    load_chat_blocks_config,
+)
 
 
 # Confidence thresholds
@@ -64,6 +79,15 @@ def parse_chips(text: str) -> int:
     if digits:
         return int(digits)
     return 0
+
+
+def _safe_int(value: Any) -> Optional[int]:
+    try:
+        if value is None:
+            return None
+        return int(value)
+    except Exception:
+        return None
 
 
 class FrameParser:
@@ -98,18 +122,31 @@ class FrameParser:
         self.vision_pipeline = VisionPipeline(self.vision_settings, debug_output_dir=debug_output_dir)
         self._current_frame_index = 0
         self._current_frame_hash = ""
-        self.manual_nick_roi_path = manual_nick_roi_path or os.getenv("MANUAL_NICK_ROI_PATH", str(DEFAULT_MANUAL_NICK_ROI_PATH))
+        default_manual_path = str(DEFAULT_MANUAL_TABLE_ROI_PATH)
+        self.manual_nick_roi_path = manual_nick_roi_path or os.getenv("MANUAL_NICK_ROI_PATH", default_manual_path)
         if enable_manual_nick_roi_override is None:
             raw = os.getenv("ENABLE_MANUAL_NICK_ROI_OVERRIDE", "0").strip().lower()
             self.enable_manual_nick_roi_override = raw in ("1", "true", "yes", "on")
         else:
             self.enable_manual_nick_roi_override = bool(enable_manual_nick_roi_override)
-        self.manual_seat_roi_path = manual_seat_roi_path or os.getenv("MANUAL_SEAT_ROI_PATH", str(DEFAULT_MANUAL_SEAT_ROI_PATH))
+        self.manual_seat_roi_path = manual_seat_roi_path or os.getenv("MANUAL_SEAT_ROI_PATH", default_manual_path)
         if enable_manual_seat_roi_override is None:
             raw = os.getenv("ENABLE_MANUAL_SEAT_ROI_OVERRIDE", "1").strip().lower()
             self.enable_manual_seat_roi_override = raw in ("1", "true", "yes", "on")
         else:
             self.enable_manual_seat_roi_override = bool(enable_manual_seat_roi_override)
+        raw_require_manual = os.getenv("REQUIRE_UNIFIED_MANUAL_ROI_1920", "1").strip().lower()
+        self.require_unified_manual_roi_1920 = raw_require_manual in ("1", "true", "yes", "on")
+        self._manual_roi_runtime_debug: Dict[str, Any] = {}
+        self._manual_roi_warning_codes: List[str] = []
+        self._manual_nick_roi_applied = False
+        self._manual_nick_roi_source_file = ""
+        self._manual_global_roi_applied = False
+        self._manual_global_roi_source_file = ""
+        self._manual_roi_source_file = ""
+        self._manual_roi_unified_source_used = False
+        self._nick_coarse_chat_event_override = False
+        self._cyrillic_re = re.compile(r"[А-Яа-яЁё]")
         raw_profile = os.getenv("ENABLE_NICK_LATENCY_PROFILE", "0").strip().lower()
         self.enable_nick_latency_profile = raw_profile in ("1", "true", "yes", "on")
         self._nick_profile_frame: Optional[Dict[str, Any]] = None
@@ -250,6 +287,14 @@ class FrameParser:
             self.nick_overlay_seat1_bonus = max(0, int(os.getenv("NICK_OVERLAY_SEAT1_BONUS", "1")))
         except ValueError:
             self.nick_overlay_seat1_bonus = 1
+        try:
+            self.nick_cyrillic_overlay_retry_cooldown = max(1, int(os.getenv("NICK_CYRILLIC_OVERLAY_RETRY_COOLDOWN", "5")))
+        except ValueError:
+            self.nick_cyrillic_overlay_retry_cooldown = 5
+        try:
+            self.nick_cyrillic_overlay_retry_extra = max(0, int(os.getenv("NICK_CYRILLIC_OVERLAY_RETRY_EXTRA", "3")))
+        except ValueError:
+            self.nick_cyrillic_overlay_retry_extra = 3
         raw_transition_patch = os.getenv("ENABLE_NICK_TRANSITION_PATCH", "1").strip().lower()
         self.enable_nick_transition_patch = raw_transition_patch in ("1", "true", "yes", "on")
         if not self.enable_nick_temporal_cache:
@@ -449,6 +494,14 @@ class FrameParser:
         except ValueError:
             self.stack_overlay_streak_step = 2
         try:
+            self.stack_cyrillic_overlay_retry_cooldown = max(1, int(os.getenv("STACK_CYRILLIC_OVERLAY_RETRY_COOLDOWN", "5")))
+        except ValueError:
+            self.stack_cyrillic_overlay_retry_cooldown = 5
+        try:
+            self.stack_cyrillic_overlay_retry_extra = max(0, int(os.getenv("STACK_CYRILLIC_OVERLAY_RETRY_EXTRA", "3")))
+        except ValueError:
+            self.stack_cyrillic_overlay_retry_extra = 3
+        try:
             self.stack_smoothing_window = max(2, int(os.getenv("STACK_TEMPORAL_SMOOTHING_WINDOW", "3")))
         except ValueError:
             self.stack_smoothing_window = 3
@@ -502,6 +555,32 @@ class FrameParser:
             self.chat_targeted_retry_cooldown = max(0, int(os.getenv("CHAT_TARGETED_RETRY_COOLDOWN", "2")))
         except ValueError:
             self.chat_targeted_retry_cooldown = 2
+        raw_chat_seg_exp = os.getenv("ENABLE_CHAT_SEGMENTATION_EXPERIMENT", "0").strip().lower()
+        self.chat_segmentation_experiment = raw_chat_seg_exp in ("1", "true", "yes", "on")
+        raw_chat_blocks_mode = os.getenv("ENABLE_CHAT_BLOCK_RECONSTRUCTION", "1").strip().lower()
+        self.enable_chat_block_reconstruction = raw_chat_blocks_mode in ("1", "true", "yes", "on")
+        self.chat_blocks_config_path = (
+            str(os.getenv("CHAT_BLOCKS_CONFIG_PATH", str(DEFAULT_CHAT_BLOCKS_CONFIG_PATH)) or "").strip()
+            or str(DEFAULT_CHAT_BLOCKS_CONFIG_PATH)
+        )
+        try:
+            self.chat_block_stable_match_threshold = float(os.getenv("CHAT_BLOCK_STABLE_MATCH_THRESHOLD", "0.94"))
+        except ValueError:
+            self.chat_block_stable_match_threshold = 0.94
+        try:
+            self.chat_recon_message_match_threshold = float(os.getenv("CHAT_RECON_MESSAGE_MATCH_THRESHOLD", "0.97"))
+        except ValueError:
+            self.chat_recon_message_match_threshold = 0.97
+        try:
+            self.chat_block_min_bottom_scan_blocks = max(1, int(os.getenv("CHAT_BLOCK_MIN_BOTTOM_SCAN_BLOCKS", "3")))
+        except ValueError:
+            self.chat_block_min_bottom_scan_blocks = 3
+        self._chat_block_reconstructor = ChatBlockReconstructor(
+            stable_match_threshold=self.chat_block_stable_match_threshold,
+            message_match_threshold=self.chat_recon_message_match_threshold,
+            min_bottom_scan_blocks=self.chat_block_min_bottom_scan_blocks,
+        )
+        self._chat_blocks_runtime_config = self._load_chat_blocks_runtime_config(self.chat_blocks_config_path)
         self.nick_seat_allowlist: Optional[set[int]] = None
         raw_seat_allowlist = os.getenv("NICK_SEAT_ALLOWLIST", "").strip()
         if raw_seat_allowlist:
@@ -533,6 +612,13 @@ class FrameParser:
         self._manual_stack_roi_seats: set[int] = set()
         self._manual_stack_roi_active: bool = False
         self._manual_stack_fallback_zone_by_seat: Dict[int, ROIZone] = {}
+        self._manual_seat_roi_applied: bool = False
+        self._manual_seat_roi_source_file: str = ""
+        self._manual_chat_roi_applied: bool = False
+        self._manual_chat_roi_source_file: str = ""
+        self._manual_chat_roi_source_key: str = ""
+        self._manual_chat_roi_source_scope: str = ""
+        self._chat_roi_runtime_debug: Dict[str, Any] = {}
         self._chat_state: Dict[str, Any] = {
             "last_signature": None,
             "last_frame": -1,
@@ -540,16 +626,28 @@ class FrameParser:
             "chat_normalized": None,
             "chat_line_list": [],
             "chat_new_lines": [],
+            "chat_first_seen_lines": [],
             "chat_duplicate_lines": [],
             "chat_disappeared_lines": [],
+            "chat_reconstruction_lines": [],
+            "chat_reconstruction_new_lines": [],
+            "chat_reconstruction_scan_mode": None,
+            "chat_reconstruction_scanned_blocks": [],
+            "chat_reconstruction_changed_blocks": [],
+            "chat_reconstruction_scan_stop_block": None,
+            "chat_reconstruction_debug": {},
             "chat_noise_lines": [],
             "chat_unmatched_lines": [],
+            "chat_unmatched_details": [],
             "chat_pattern_stats": {},
             "chat_events": [],
             "chat_examples": {},
             "hand_id": None,
             "players_from_chat": None,
             "known_nicks_map": {},
+            "forced_bet_signatures": [],
+            "forced_bet_rescued_types": [],
+            "forced_bet_rescue_ante_seen_total": 0,
             "transition_until_frame": -1,
             "last_targeted_retry_frame": -1,
         }
@@ -634,6 +732,11 @@ class FrameParser:
             "coarse_scan_change_detected_count": 0,
             "coarse_scan_event_active_count": 0,
             "coarse_scan_heavy_skipped_count": 0,
+            "idle_light_mode_frames_count": 0,
+            "idle_wake_by_chat_count": 0,
+            "idle_wake_by_timer_count": 0,
+            "idle_wake_by_roi_count": 0,
+            "manual_roi_warning_count": 0,
             "stack_ocr_attempts": 0,
             "stack_ocr_attempts_by_seat": {},
             "stack_ocr_success": 0,
@@ -674,8 +777,16 @@ class FrameParser:
             "chat_ocr_skipped_read_on_change": 0,
             "chat_read_on_change_skipped_count": 0,
             "chat_cache_reuse_count": 0,
+            "chat_ocr_ms": 0.0,
+            "chat_normalization_ms": 0.0,
+            "chat_line_diffing_ms": 0.0,
+            "chat_pattern_matching_ms": 0.0,
+            "chat_extraction_ms": 0.0,
+            "chat_processing_total_ms": 0.0,
             "chat_new_lines_count": 0,
+            "chat_first_seen_lines_count": 0,
             "chat_duplicate_lines_skipped_count": 0,
+            "chat_parse_cache_reuse_count": 0,
             "chat_pattern_matched_count": 0,
             "chat_pattern_unmatched_count": 0,
             "chat_nick_matched_known_count": 0,
@@ -686,11 +797,22 @@ class FrameParser:
             "chat_win_event_count": 0,
             "chat_targeted_retry_attempts": 0,
             "chat_targeted_retry_success": 0,
+            "chat_roi_source_file": "",
+            "chat_roi_source_key": "",
+            "chat_roi_source_scope": "",
+            "chat_roi_coordinates": None,
+            "chat_roi_crop_size": None,
+            "chat_roi_warning_codes": [],
             "matched_by_pattern_name": {},
+            "chat_unmatched_reason_counts": {},
+            "chat_unmatched_line_counter": {},
+            "chat_unmatched_line_samples": {},
             "chat_examples_matched": [],
             "chat_examples_unmatched": [],
+            "chat_examples_unmatched_detailed": [],
             "chat_examples_normalized_vs_raw": [],
             "chat_examples_unresolved_nick": [],
+            "chat_examples_nick_matched_known": [],
             "chat_examples_bad_ocr": [],
         }
 
@@ -754,6 +876,11 @@ class FrameParser:
         out["coarse_scan_change_detected_count"] = int(out.get("coarse_scan_change_detected_count", 0) or 0)
         out["coarse_scan_event_active_count"] = int(out.get("coarse_scan_event_active_count", 0) or 0)
         out["coarse_scan_heavy_skipped_count"] = int(out.get("coarse_scan_heavy_skipped_count", 0) or 0)
+        out["idle_light_mode_frames_count"] = int(out.get("idle_light_mode_frames_count", 0) or 0)
+        out["idle_wake_by_chat_count"] = int(out.get("idle_wake_by_chat_count", 0) or 0)
+        out["idle_wake_by_timer_count"] = int(out.get("idle_wake_by_timer_count", 0) or 0)
+        out["idle_wake_by_roi_count"] = int(out.get("idle_wake_by_roi_count", 0) or 0)
+        out["manual_roi_warning_count"] = int(out.get("manual_roi_warning_count", 0) or 0)
         out["stack_ocr_attempts"] = int(out.get("stack_ocr_attempts", 0) or 0)
         out["stack_ocr_attempts_by_seat"] = dict(out.get("stack_ocr_attempts_by_seat", {}) or {})
         out["stack_ocr_success"] = int(out.get("stack_ocr_success", 0) or 0)
@@ -794,8 +921,16 @@ class FrameParser:
         out["chat_ocr_skipped_read_on_change"] = int(out.get("chat_ocr_skipped_read_on_change", 0) or 0)
         out["chat_read_on_change_skipped_count"] = int(out.get("chat_read_on_change_skipped_count", 0) or 0)
         out["chat_cache_reuse_count"] = int(out.get("chat_cache_reuse_count", 0) or 0)
+        out["chat_ocr_ms"] = round(float(out.get("chat_ocr_ms", 0.0) or 0.0), 3)
+        out["chat_normalization_ms"] = round(float(out.get("chat_normalization_ms", 0.0) or 0.0), 3)
+        out["chat_line_diffing_ms"] = round(float(out.get("chat_line_diffing_ms", 0.0) or 0.0), 3)
+        out["chat_pattern_matching_ms"] = round(float(out.get("chat_pattern_matching_ms", 0.0) or 0.0), 3)
+        out["chat_extraction_ms"] = round(float(out.get("chat_extraction_ms", 0.0) or 0.0), 3)
+        out["chat_processing_total_ms"] = round(float(out.get("chat_processing_total_ms", 0.0) or 0.0), 3)
         out["chat_new_lines_count"] = int(out.get("chat_new_lines_count", 0) or 0)
+        out["chat_first_seen_lines_count"] = int(out.get("chat_first_seen_lines_count", 0) or 0)
         out["chat_duplicate_lines_skipped_count"] = int(out.get("chat_duplicate_lines_skipped_count", 0) or 0)
+        out["chat_parse_cache_reuse_count"] = int(out.get("chat_parse_cache_reuse_count", 0) or 0)
         out["chat_pattern_matched_count"] = int(out.get("chat_pattern_matched_count", 0) or 0)
         out["chat_pattern_unmatched_count"] = int(out.get("chat_pattern_unmatched_count", 0) or 0)
         out["chat_nick_matched_known_count"] = int(out.get("chat_nick_matched_known_count", 0) or 0)
@@ -806,11 +941,22 @@ class FrameParser:
         out["chat_win_event_count"] = int(out.get("chat_win_event_count", 0) or 0)
         out["chat_targeted_retry_attempts"] = int(out.get("chat_targeted_retry_attempts", 0) or 0)
         out["chat_targeted_retry_success"] = int(out.get("chat_targeted_retry_success", 0) or 0)
+        out["chat_roi_source_file"] = str(out.get("chat_roi_source_file", "") or "")
+        out["chat_roi_source_key"] = str(out.get("chat_roi_source_key", "") or "")
+        out["chat_roi_source_scope"] = str(out.get("chat_roi_source_scope", "") or "")
+        out["chat_roi_coordinates"] = dict(out.get("chat_roi_coordinates", {}) or {})
+        out["chat_roi_crop_size"] = dict(out.get("chat_roi_crop_size", {}) or {})
+        out["chat_roi_warning_codes"] = list(out.get("chat_roi_warning_codes", []) or [])
         out["matched_by_pattern_name"] = dict(out.get("matched_by_pattern_name", {}) or {})
+        out["chat_unmatched_reason_counts"] = dict(out.get("chat_unmatched_reason_counts", {}) or {})
+        out["chat_unmatched_line_counter"] = dict(out.get("chat_unmatched_line_counter", {}) or {})
+        out["chat_unmatched_line_samples"] = dict(out.get("chat_unmatched_line_samples", {}) or {})
         out["chat_examples_matched"] = list(out.get("chat_examples_matched", []) or [])
         out["chat_examples_unmatched"] = list(out.get("chat_examples_unmatched", []) or [])
+        out["chat_examples_unmatched_detailed"] = list(out.get("chat_examples_unmatched_detailed", []) or [])
         out["chat_examples_normalized_vs_raw"] = list(out.get("chat_examples_normalized_vs_raw", []) or [])
         out["chat_examples_unresolved_nick"] = list(out.get("chat_examples_unresolved_nick", []) or [])
+        out["chat_examples_nick_matched_known"] = list(out.get("chat_examples_nick_matched_known", []) or [])
         out["chat_examples_bad_ocr"] = list(out.get("chat_examples_bad_ocr", []) or [])
         return out
 
@@ -829,6 +975,87 @@ class FrameParser:
     def _allow_classic_fallback(self) -> bool:
         return self._zone_mode() != "vision_only" or not self.vision_pipeline.available
 
+    def _load_chat_blocks_runtime_config(self, config_path: str) -> Dict[str, Any]:
+        cfg = load_chat_blocks_config(config_path)
+        blocks = list(cfg.get("blocks") or [])
+        errors = list(cfg.get("errors") or [])
+        resolution = dict(cfg.get("resolution") or {})
+        chat_roi = dict(cfg.get("chat_roi") or {}) if isinstance(cfg.get("chat_roi"), dict) else None
+        return {
+            "path": str(config_path),
+            "loaded": bool(blocks and not errors),
+            "errors": errors,
+            "resolution": {
+                "width": int(resolution.get("width") or 1920),
+                "height": int(resolution.get("height") or 1080),
+            },
+            "chat_roi": chat_roi,
+            "blocks": blocks,
+        }
+
+    def _resolve_chat_blocks_for_frame(self, image: np.ndarray) -> Dict[str, Any]:
+        cfg = dict(self._chat_blocks_runtime_config or {})
+        blocks = list(cfg.get("blocks") or [])
+        errors = list(cfg.get("errors") or [])
+        if image is None or image.size == 0:
+            return {
+                "available": False,
+                "reason": "frame_empty",
+                "blocks": [],
+                "errors": list(errors),
+                "config_path": str(cfg.get("path") or self.chat_blocks_config_path),
+            }
+        if not blocks:
+            return {
+                "available": False,
+                "reason": "chat_blocks_config_empty_or_invalid",
+                "blocks": [],
+                "errors": list(errors),
+                "config_path": str(cfg.get("path") or self.chat_blocks_config_path),
+            }
+
+        frame_h, frame_w = image.shape[:2]
+        ref = dict(cfg.get("resolution") or {})
+        ref_w = max(1, int(ref.get("width") or frame_w or 1))
+        ref_h = max(1, int(ref.get("height") or frame_h or 1))
+        sx = float(frame_w) / float(ref_w)
+        sy = float(frame_h) / float(ref_h)
+
+        runtime_blocks: List[ChatBlock] = []
+        for block in blocks:
+            if not isinstance(block, ChatBlock):
+                continue
+            x1 = int(round(float(block.x1) * sx))
+            y1 = int(round(float(block.y1) * sy))
+            x2 = int(round(float(block.x2) * sx))
+            y2 = int(round(float(block.y2) * sy))
+            x1 = max(0, min(frame_w - 1, x1))
+            y1 = max(0, min(frame_h - 1, y1))
+            x2 = max(x1 + 1, min(frame_w, x2))
+            y2 = max(y1 + 1, min(frame_h, y2))
+            if (x2 - x1) < 4 or (y2 - y1) < 4:
+                continue
+            runtime_blocks.append(
+                ChatBlock(
+                    block_id=str(block.block_id),
+                    x1=int(x1),
+                    y1=int(y1),
+                    x2=int(x2),
+                    y2=int(y2),
+                    order_index=int(block.order_index),
+                )
+            )
+
+        return {
+            "available": bool(runtime_blocks),
+            "reason": "" if runtime_blocks else "chat_blocks_resolved_empty_after_scaling",
+            "blocks": runtime_blocks,
+            "errors": list(errors),
+            "config_path": str(cfg.get("path") or self.chat_blocks_config_path),
+            "reference_resolution": {"width": int(ref_w), "height": int(ref_h)},
+            "frame_resolution": {"width": int(frame_w), "height": int(frame_h)},
+        }
+
     def _chat_has_new_hand_event(self, events: List[Dict[str, Any]]) -> bool:
         """Detect explicit hand boundary marker from parsed chat events."""
         for event in events or []:
@@ -844,6 +1071,7 @@ class FrameParser:
         self._stack_state_by_seat.clear()
         self._action_state_by_seat.clear()
         self.chat_parser.reset_temporal_state(clear_history=clear_history)
+        self._chat_block_reconstructor.reset()
         self._chat_state = {
             "last_signature": None,
             "last_frame": -1,
@@ -851,16 +1079,28 @@ class FrameParser:
             "chat_normalized": None,
             "chat_line_list": [],
             "chat_new_lines": [],
+            "chat_first_seen_lines": [],
             "chat_duplicate_lines": [],
             "chat_disappeared_lines": [],
+            "chat_reconstruction_lines": [],
+            "chat_reconstruction_new_lines": [],
+            "chat_reconstruction_scan_mode": None,
+            "chat_reconstruction_scanned_blocks": [],
+            "chat_reconstruction_changed_blocks": [],
+            "chat_reconstruction_scan_stop_block": None,
+            "chat_reconstruction_debug": {},
             "chat_noise_lines": [],
             "chat_unmatched_lines": [],
+            "chat_unmatched_details": [],
             "chat_pattern_stats": {},
             "chat_events": [],
             "chat_examples": {},
             "hand_id": None,
             "players_from_chat": None,
             "known_nicks_map": {},
+            "forced_bet_signatures": [],
+            "forced_bet_rescued_types": [],
+            "forced_bet_rescue_ante_seen_total": 0,
             "transition_until_frame": -1,
             "last_targeted_retry_frame": -1,
         }
@@ -1015,12 +1255,21 @@ class FrameParser:
             return True
         return False
 
+    def _contains_cyrillic(self, value: str) -> bool:
+        text = str(value or "")
+        if not text:
+            return False
+        return bool(self._cyrillic_re.search(text))
+
     def _normalize_nick_candidate(self, text: str) -> tuple[Optional[str], Dict[str, Any]]:
         meta: Dict[str, Any] = {"changed": False, "filtered_reason": ""}
         if not text:
             meta["filtered_reason"] = "empty"
             return None, meta
         raw = str(text).strip()
+        if self._contains_cyrillic(raw):
+            meta["filtered_reason"] = "overlay_cyrillic"
+            return None, meta
         cleaned = re.sub(r"[^A-Za-z0-9_.-]+", "", raw)
         meta["changed"] = bool(cleaned != raw)
         if len(cleaned) < 3:
@@ -1287,6 +1536,9 @@ class FrameParser:
         raw = str(text or "").strip()
         if not raw:
             meta["filtered_reason"] = "empty"
+            return None, None, meta
+        if self._contains_cyrillic(raw):
+            meta["filtered_reason"] = "overlay_cyrillic"
             return None, None, meta
         if self._looks_like_overlay_action_token(raw):
             meta["filtered_reason"] = "overlay_token"
@@ -1694,6 +1946,7 @@ class FrameParser:
         self._nick_coarse_prev_global.clear()
         self._nick_coarse_event_until_frame = -1
         self._nick_coarse_frame = {}
+        self._nick_coarse_chat_event_override = False
 
     def _update_transition_coarse_scan(self, image: np.ndarray) -> None:
         frame_idx = int(self._current_frame_index)
@@ -1702,6 +1955,8 @@ class FrameParser:
             "enabled": False,
             "event_active": False,
             "global_change_detected": False,
+            "chat_event_override": False,
+            "timer_change_detected": False,
             "seat_changes": {},
             "seat_change_reasons": {},
         }
@@ -1718,9 +1973,18 @@ class FrameParser:
         seat_changes: Dict[int, bool] = {}
         seat_change_reasons: Dict[int, List[str]] = {}
         global_change = False
+        chat_event_override = bool(self._nick_coarse_chat_event_override)
+        timer_change_detected = False
+        roi_change_detected = False
 
         board_roi = self.roi_template.get_table_region("board_region")
-        pot_roi = self.roi_template.get_table_region("pot_text_region") or self.roi_template.get_global_zone("pot_value")
+        pot_roi = self.roi_template.get_table_region("pot_text_region")
+        if self._manual_global_roi_applied:
+            manual_pot_roi = self.roi_template.get_global_zone("pot_value")
+            if manual_pot_roi is not None:
+                pot_roi = manual_pot_roi
+        if pot_roi is None:
+            pot_roi = self.roi_template.get_global_zone("pot_value")
         stage_roi = self.roi_template.get_global_zone("stage_color_banner")
         global_specs: List[tuple[str, Optional[ROIZone], float]] = [
             ("board", board_roi, self.nick_coarse_board_delta),
@@ -1743,7 +2007,7 @@ class FrameParser:
             zones = self.roi_template.get_all_seat_zones(seat_no)
             if not zones:
                 continue
-            prev_slot = self._nick_coarse_prev_by_seat.setdefault(seat_no, {"name": None, "stack": None, "action": None})
+            prev_slot = self._nick_coarse_prev_by_seat.setdefault(seat_no, {"name": None, "stack": None, "action": None, "timer": None})
             seat_changed = False
             reasons: List[str] = []
 
@@ -1752,6 +2016,7 @@ class FrameParser:
             if name_delta is not None and name_delta >= self.nick_coarse_name_delta:
                 seat_changed = True
                 reasons.append("name")
+                roi_change_detected = True
             prev_slot["name"] = name_sig
 
             stack_zone = zones.get("stack_chips") or zones.get("stack_bb")
@@ -1760,6 +2025,7 @@ class FrameParser:
             if stack_delta is not None and stack_delta >= self.nick_coarse_stack_delta:
                 seat_changed = True
                 reasons.append("stack")
+                roi_change_detected = True
             prev_slot["stack"] = stack_sig
 
             action_sig = self._coarse_zone_signature(image, zones.get("action_label"), anchor="frame")
@@ -1767,13 +2033,24 @@ class FrameParser:
             if action_delta is not None and action_delta >= self.nick_coarse_action_delta:
                 seat_changed = True
                 reasons.append("action")
+                roi_change_detected = True
             prev_slot["action"] = action_sig
+
+            timer_zone = zones.get("action_label") or zones.get("bet_amount_bb")
+            timer_sig = self._coarse_zone_signature(image, timer_zone, anchor="frame")
+            timer_delta = self._nick_signature_delta(prev_slot.get("timer"), timer_sig)
+            if timer_delta is not None and timer_delta >= self.nick_coarse_action_delta:
+                seat_changed = True
+                if "timer" not in reasons:
+                    reasons.append("timer")
+                timer_change_detected = True
+            prev_slot["timer"] = timer_sig
 
             seat_changes[seat_no] = seat_changed
             seat_change_reasons[seat_no] = reasons
 
         cold_start = frame_idx <= 1
-        any_change = bool(global_change or any(seat_changes.values()) or cold_start)
+        any_change = bool(global_change or chat_event_override or any(seat_changes.values()) or cold_start)
         if any_change:
             self._nick_coarse_event_until_frame = frame_idx + int(self.nick_transition_event_window)
         event_active = frame_idx <= int(self._nick_coarse_event_until_frame)
@@ -1782,6 +2059,8 @@ class FrameParser:
             "enabled": True,
             "event_active": bool(event_active),
             "global_change_detected": bool(global_change),
+            "chat_event_override": bool(chat_event_override),
+            "timer_change_detected": bool(timer_change_detected),
             "seat_changes": seat_changes,
             "seat_change_reasons": seat_change_reasons,
         }
@@ -1791,6 +2070,14 @@ class FrameParser:
                 prof["coarse_scan_change_detected_count"] = int(prof.get("coarse_scan_change_detected_count", 0)) + 1
             if event_active:
                 prof["coarse_scan_event_active_count"] = int(prof.get("coarse_scan_event_active_count", 0)) + 1
+            if (not event_active) and self.enable_nick_transition_coarse_scan:
+                prof["idle_light_mode_frames_count"] = int(prof.get("idle_light_mode_frames_count", 0)) + 1
+            if chat_event_override:
+                prof["idle_wake_by_chat_count"] = int(prof.get("idle_wake_by_chat_count", 0)) + 1
+            if timer_change_detected:
+                prof["idle_wake_by_timer_count"] = int(prof.get("idle_wake_by_timer_count", 0)) + 1
+            if global_change or roi_change_detected:
+                prof["idle_wake_by_roi_count"] = int(prof.get("idle_wake_by_roi_count", 0)) + 1
 
     def parse(
         self,
@@ -1838,12 +2125,20 @@ class FrameParser:
         self._select_roi_template_for_image(image)
         if self.roi_template is not None:
             result.parser_meta.roi_template_id = self.roi_template.template_id
+        result.parser_meta.manual_roi_debug = dict(self._manual_roi_runtime_debug or {})
+        for code in self._manual_roi_warning_codes:
+            if code and code not in result.parser_meta.warnings:
+                result.parser_meta.warnings.append(code)
 
         # Calculate hash
         result.parser_meta.image_hash = self._compute_file_hash(image_path)
         self._current_frame_index = frame_index
         self._current_frame_hash = result.parser_meta.image_hash
         self._nick_profile_frame = self._new_nick_profile_frame() if self.enable_nick_latency_profile else None
+        self._chat_roi_runtime_debug = {}
+        self._nick_coarse_chat_event_override = False
+        if self._nick_profile_frame is not None:
+            self._nick_profile_frame["manual_roi_warning_count"] = int(len(self._manual_roi_warning_codes or []))
 
         # Init debug session
         if self.debug_writer:
@@ -1853,6 +2148,9 @@ class FrameParser:
         # Chat-first: parse chat region first if available
         if self.roi_template.is_chat_first:
             self._parse_chat_region(image, result)
+            self._nick_coarse_chat_event_override = bool(
+                result.table_context.chat_new_lines or result.table_context.chat_first_seen_lines
+            )
         
         # Table parsing (support role in chat-first mode)
         self._parse_table_context(image, result)
@@ -1979,6 +2277,7 @@ class FrameParser:
         """Switch ROI template by exact resolution when dedicated template exists."""
         h, w = image.shape[:2]
         key = (w, h)
+        self._reset_manual_roi_runtime_state()
         if key in self._roi_templates_by_resolution:
             self.roi_template = self._roi_templates_by_resolution[key]
             self._apply_manual_nick_roi_override(image)
@@ -2009,54 +2308,242 @@ class FrameParser:
             self._apply_manual_nick_roi_override(image)
             self._apply_manual_seat_roi_override(image)
 
+    def _is_unified_manual_roi(self, path: Path) -> bool:
+        if not path.exists():
+            return False
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            return False
+        return isinstance(payload, dict) and isinstance(payload.get("seats"), dict)
+
+    def _reset_manual_roi_runtime_state(self) -> None:
+        self._manual_stack_roi_active = False
+        self._manual_stack_roi_seats.clear()
+        self._manual_stack_fallback_zone_by_seat.clear()
+        self._manual_nick_roi_applied = False
+        self._manual_nick_roi_source_file = ""
+        self._manual_seat_roi_applied = False
+        self._manual_seat_roi_source_file = ""
+        self._manual_chat_roi_applied = False
+        self._manual_chat_roi_source_file = ""
+        self._manual_chat_roi_source_key = ""
+        self._manual_chat_roi_source_scope = ""
+        self._manual_global_roi_applied = False
+        self._manual_global_roi_source_file = ""
+        self._manual_roi_source_file = ""
+        self._manual_roi_unified_source_used = False
+        self._manual_roi_warning_codes = []
+        self._manual_roi_runtime_debug = {}
+        self._chat_roi_runtime_debug = {}
+        self._manual_unified_source_checked = False
+        self._manual_unified_source_path: Optional[Path] = None
+        self._manual_unified_source_scope = ""
+        self._manual_unified_source_payload: Dict[str, Any] = {}
+
+    def _register_manual_roi_warning(self, code: str) -> None:
+        normalized = str(code or "").strip()
+        if not normalized:
+            return
+        if normalized not in self._manual_roi_warning_codes:
+            self._manual_roi_warning_codes.append(normalized)
+
+    def _resolve_unified_manual_source(self) -> tuple[Optional[Path], Dict[str, Any], str]:
+        if getattr(self, "_manual_unified_source_checked", False):
+            return self._manual_unified_source_path, dict(self._manual_unified_source_payload or {}), str(self._manual_unified_source_scope or "")
+
+        self._manual_unified_source_checked = True
+        candidates: List[tuple[str, Path]] = []
+        seen: set[str] = set()
+        for scope, raw_path in (
+            ("manual_seat_roi_path", self.manual_seat_roi_path),
+            ("manual_nick_roi_path", self.manual_nick_roi_path),
+            ("default_manual_table_roi_path", str(DEFAULT_MANUAL_TABLE_ROI_PATH)),
+        ):
+            p = Path(str(raw_path or ""))
+            key = self._path_for_report(p)
+            if key in seen:
+                continue
+            seen.add(key)
+            candidates.append((scope, p))
+
+        for scope, path in candidates:
+            if not path.exists():
+                continue
+            if not self._is_unified_manual_roi(path):
+                continue
+            try:
+                payload = load_manual_table_roi(path)
+            except Exception as exc:
+                self._register_manual_roi_warning(f"manual_roi_unified_load_error:{type(exc).__name__}")
+                continue
+            self._manual_unified_source_path = path
+            self._manual_unified_source_scope = scope
+            self._manual_unified_source_payload = dict(payload or {})
+            return path, dict(self._manual_unified_source_payload), scope
+        return None, {}, ""
+
+    def _finalize_manual_roi_runtime_debug(self) -> None:
+        self._manual_roi_runtime_debug = {
+            "unified_source_required": bool(self.require_unified_manual_roi_1920),
+            "unified_source_used": bool(self._manual_roi_unified_source_used),
+            "source_file": str(self._manual_roi_source_file or ""),
+            "source_scope": str(getattr(self, "_manual_unified_source_scope", "") or ""),
+            "nick_applied": bool(self._manual_nick_roi_applied),
+            "seat_applied": bool(self._manual_seat_roi_applied),
+            "chat_applied": bool(self._manual_chat_roi_applied),
+            "global_applied": bool(self._manual_global_roi_applied),
+            "warnings": list(self._manual_roi_warning_codes or []),
+        }
+
     def _apply_manual_nick_roi_override(self, image: np.ndarray) -> None:
-        """Apply optional manual nick ROI override for 8-max 1920x1080 templates."""
+        """Apply manual nick ROI, preferring unified source-of-truth config."""
         if not self.enable_manual_nick_roi_override:
+            self._finalize_manual_roi_runtime_debug()
             return
         if self.roi_template is None:
+            self._finalize_manual_roi_runtime_debug()
             return
         if not is_supported_template(self.roi_template):
+            self._finalize_manual_roi_runtime_debug()
             return
         img_h, img_w = image.shape[:2]
         if (img_w, img_h) != SUPPORTED_RESOLUTION:
+            self._finalize_manual_roi_runtime_debug()
+            return
+
+        unified_path, unified_payload, unified_scope = self._resolve_unified_manual_source()
+        if unified_path is not None:
+            nick_rois = extract_nick_rois(unified_payload)
+            if nick_rois:
+                apply_manual_nick_roi_to_template(self.roi_template, nick_rois)
+                self._manual_nick_roi_applied = True
+                self._manual_nick_roi_source_file = self._path_for_report(unified_path)
+                self._manual_roi_source_file = self._manual_nick_roi_source_file
+                self._manual_roi_unified_source_used = True
+            else:
+                self._register_manual_roi_warning("manual_roi_nick_missing")
+            self._finalize_manual_roi_runtime_debug()
+            return
+
+        if self.require_unified_manual_roi_1920:
+            self._register_manual_roi_warning("manual_roi_unified_source_missing")
+            self._finalize_manual_roi_runtime_debug()
             return
 
         path = Path(self.manual_nick_roi_path)
         if not path.exists():
+            self._register_manual_roi_warning("manual_nick_roi_file_missing")
+            self._finalize_manual_roi_runtime_debug()
             return
         try:
             rois = load_manual_nick_roi(path)
-        except Exception:
+        except Exception as exc:
+            self._register_manual_roi_warning(f"manual_nick_roi_load_error:{type(exc).__name__}")
+            self._finalize_manual_roi_runtime_debug()
             return
         if not rois:
+            self._register_manual_roi_warning("manual_nick_roi_empty")
+            self._finalize_manual_roi_runtime_debug()
             return
         apply_manual_nick_roi_to_template(self.roi_template, rois)
+        self._manual_nick_roi_applied = True
+        self._manual_nick_roi_source_file = self._path_for_report(path)
+        self._manual_roi_source_file = self._manual_nick_roi_source_file
+        self._register_manual_roi_warning("manual_roi_legacy_nick_source_used")
+        self._finalize_manual_roi_runtime_debug()
 
     def _apply_manual_seat_roi_override(self, image: np.ndarray) -> None:
-        """Apply optional manual seat ROI override for seat + chat zones."""
-        self._manual_stack_roi_active = False
-        self._manual_stack_roi_seats.clear()
-        self._manual_stack_fallback_zone_by_seat.clear()
+        """Apply manual seat/chat/global ROI, preferring unified source-of-truth config."""
         if not self.enable_manual_seat_roi_override:
+            self._finalize_manual_roi_runtime_debug()
             return
         if self.roi_template is None:
+            self._finalize_manual_roi_runtime_debug()
             return
         if not is_supported_seat_template(self.roi_template):
+            self._finalize_manual_roi_runtime_debug()
             return
         img_h, img_w = image.shape[:2]
         if (img_w, img_h) != SUPPORTED_RESOLUTION:
+            self._finalize_manual_roi_runtime_debug()
+            return
+
+        unified_path, unified_payload, unified_scope = self._resolve_unified_manual_source()
+        if unified_path is not None:
+            fallback_zones: Dict[int, ROIZone] = {}
+            for seat_no in range(1, len(self.roi_template.seats) + 1):
+                zones = self.roi_template.get_all_seat_zones(seat_no)
+                zone = zones.get("stack_chips") or zones.get("stack_bb")
+                if zone is not None:
+                    fallback_zones[int(seat_no)] = ROIZone(
+                        name=str(zone.name),
+                        x=int(zone.x),
+                        y=int(zone.y),
+                        w=int(zone.w),
+                        h=int(zone.h),
+                        type=str(zone.type),
+                        notes=str(zone.notes),
+                    )
+
+            seat_rois = extract_seat_zone_rois(unified_payload)
+            chat_rois = extract_chat_rois(unified_payload)
+            global_rois = extract_global_rois(unified_payload)
+
+            if seat_rois:
+                apply_manual_seat_roi_to_template(self.roi_template, seat_rois)
+                self._manual_stack_roi_seats = {
+                    int(seat_no)
+                    for seat_no, seat_data in seat_rois.items()
+                    if isinstance(seat_data, dict) and "stack_chips" in seat_data
+                }
+                self._manual_seat_roi_applied = True
+                self._manual_seat_roi_source_file = self._path_for_report(unified_path)
+                self._manual_stack_roi_active = bool(self._manual_stack_roi_seats)
+                if self._manual_stack_roi_active:
+                    self._manual_stack_fallback_zone_by_seat = fallback_zones
+            else:
+                self._register_manual_roi_warning("manual_roi_seat_missing")
+
+            if chat_rois:
+                apply_manual_chat_roi_to_template(self.roi_template, chat_rois)
+                self._manual_chat_roi_applied = True
+                self._manual_chat_roi_source_file = self._path_for_report(unified_path)
+                self._manual_chat_roi_source_key = "chat.chat_log"
+                self._manual_chat_roi_source_scope = str(unified_scope or "unified_manual_roi")
+            else:
+                self._register_manual_roi_warning("manual_roi_chat_missing")
+
+            if global_rois:
+                apply_manual_global_roi_to_template(self.roi_template, global_rois)
+                self._manual_global_roi_applied = True
+                self._manual_global_roi_source_file = self._path_for_report(unified_path)
+            else:
+                self._register_manual_roi_warning("manual_roi_global_missing")
+
+            self._manual_roi_source_file = self._path_for_report(unified_path)
+            self._manual_roi_unified_source_used = True
+            self._finalize_manual_roi_runtime_debug()
+            return
+
+        if self.require_unified_manual_roi_1920:
+            self._register_manual_roi_warning("manual_roi_unified_source_missing")
+            self._finalize_manual_roi_runtime_debug()
             return
 
         path = Path(self.manual_seat_roi_path)
         if not path.exists():
+            self._register_manual_roi_warning("manual_seat_roi_file_missing")
+            self._finalize_manual_roi_runtime_debug()
             return
         try:
             rois = load_manual_seat_roi(path)
-        except Exception:
+        except Exception as exc:
+            self._register_manual_roi_warning(f"manual_seat_roi_load_error:{type(exc).__name__}")
+            self._finalize_manual_roi_runtime_debug()
             return
         if rois:
-            # Preserve template-native stack zones as fallback for manual-ROI recovery.
-            fallback_zones: Dict[int, ROIZone] = {}
+            fallback_zones = {}
             for seat_no in range(1, len(self.roi_template.seats) + 1):
                 zones = self.roi_template.get_all_seat_zones(seat_no)
                 zone = zones.get("stack_chips") or zones.get("stack_bb")
@@ -2076,16 +2563,142 @@ class FrameParser:
                 for seat_no, seat_rois in rois.items()
                 if isinstance(seat_rois, dict) and ("stack_chips" in seat_rois or "stack_bb" in seat_rois)
             }
+            self._manual_seat_roi_applied = True
+            self._manual_seat_roi_source_file = self._path_for_report(path)
             self._manual_stack_roi_active = bool(self._manual_stack_roi_seats)
             if self._manual_stack_roi_active:
                 self._manual_stack_fallback_zone_by_seat = fallback_zones
+        else:
+            self._register_manual_roi_warning("manual_seat_roi_empty")
 
-        try:
-            chat_rois = load_manual_chat_roi(path)
-        except Exception:
-            chat_rois = {}
+        chat_rois, chat_meta = self._resolve_runtime_manual_chat_rois()
         if chat_rois:
             apply_manual_chat_roi_to_template(self.roi_template, chat_rois)
+            self._manual_chat_roi_applied = True
+            self._manual_chat_roi_source_file = str(chat_meta.get("source_file", "") or "")
+            self._manual_chat_roi_source_key = str(chat_meta.get("source_key", "") or "")
+            self._manual_chat_roi_source_scope = str(chat_meta.get("source_scope", "") or "")
+        else:
+            self._register_manual_roi_warning("manual_chat_roi_empty")
+        self._manual_roi_source_file = self._manual_seat_roi_source_file or self._manual_chat_roi_source_file
+        self._register_manual_roi_warning("manual_roi_legacy_seat_source_used")
+        self._finalize_manual_roi_runtime_debug()
+
+    def _path_for_report(self, path: Path) -> str:
+        try:
+            return str(path.resolve())
+        except Exception:
+            return str(path)
+
+    def _resolve_runtime_manual_chat_rois(self) -> tuple[Dict[str, tuple[int, int, int, int]], Dict[str, Any]]:
+        """Resolve chat manual ROI source at runtime (seat-path first, then nick-path)."""
+        candidates: List[tuple[str, Path]] = []
+        seen: set[str] = set()
+        for scope, raw_path in (
+            ("manual_seat_roi_path", self.manual_seat_roi_path),
+            ("manual_nick_roi_path", self.manual_nick_roi_path),
+        ):
+            p = Path(str(raw_path or ""))
+            key = self._path_for_report(p)
+            if key in seen:
+                continue
+            seen.add(key)
+            candidates.append((scope, p))
+
+        errors: List[Dict[str, str]] = []
+        for scope, path in candidates:
+            if not path.exists():
+                continue
+            try:
+                chat_rois = load_manual_chat_roi(path)
+            except Exception as exc:
+                errors.append(
+                    {
+                        "scope": scope,
+                        "path": self._path_for_report(path),
+                        "error": f"{type(exc).__name__}: {exc}",
+                    }
+                )
+                continue
+            if chat_rois:
+                return (
+                    chat_rois,
+                    {
+                        "source_scope": scope,
+                        "source_file": self._path_for_report(path),
+                        "source_key": "chat.chat_log",
+                        "errors": errors,
+                    },
+                )
+
+        return (
+            {},
+            {
+                "source_scope": "",
+                "source_file": "",
+                "source_key": "",
+                "errors": errors,
+            },
+        )
+
+    def _collect_chat_roi_warning_codes(self) -> List[str]:
+        codes: List[str] = list(self._manual_roi_warning_codes or [])
+        if self._manual_seat_roi_applied and not self._manual_chat_roi_applied:
+            codes.append("seat_override_applied_without_chat_override")
+        if (
+            self._manual_seat_roi_applied
+            and self._manual_chat_roi_applied
+            and self._manual_chat_roi_source_file
+            and self._manual_seat_roi_source_file
+            and self._manual_chat_roi_source_file != self._manual_seat_roi_source_file
+        ):
+            codes.append("seat_and_chat_manual_sources_differ")
+        dedup: List[str] = []
+        for c in codes:
+            if c and c not in dedup:
+                dedup.append(c)
+        return dedup
+
+    def _resolve_chat_roi_runtime(self, image: np.ndarray) -> Dict[str, Any]:
+        """Resolve effective chat ROI metadata + frame rect for OCR/overlay/debug."""
+        chat_zone_name = "chat_log" if self.roi_template.get_chat_region("chat_log") is not None else "chat_feed"
+        chat_roi = self.roi_template.get_chat_region(chat_zone_name)
+        warnings = self._collect_chat_roi_warning_codes()
+        source_type = "template"
+        source_file = self._path_for_report(Path(self.roi_template_path))
+        source_key = f"chat_regions.{chat_zone_name}"
+        source_scope = "roi_template"
+        if self._manual_chat_roi_applied:
+            source_type = "manual_override"
+            source_file = str(self._manual_chat_roi_source_file or source_file)
+            source_key = str(self._manual_chat_roi_source_key or "chat.chat_log")
+            source_scope = str(self._manual_chat_roi_source_scope or "manual_seat_roi_path")
+        elif "seat_override_applied_without_chat_override" in warnings:
+            source_type = "template_fallback_missing_manual_chat_override"
+
+        rect = self._resolve_roi_rect(image, chat_roi, anchor="frame") if chat_roi is not None else None
+        coords: Dict[str, int] = {}
+        if rect is not None:
+            x1, y1, x2, y2 = rect
+            coords = {
+                "x1": int(x1),
+                "y1": int(y1),
+                "x2": int(x2),
+                "y2": int(y2),
+                "w": int(max(0, x2 - x1)),
+                "h": int(max(0, y2 - y1)),
+            }
+
+        return {
+            "source_type": source_type,
+            "source_scope": source_scope,
+            "source_file": source_file,
+            "source_key": source_key,
+            "zone_name": chat_zone_name,
+            "coordinates": coords,
+            "warnings": warnings,
+            "available": bool(rect is not None),
+        }
 
     def _remap_content_bbox(self, crop: Optional[np.ndarray], mode: str = "text") -> Optional[np.ndarray]:
         """Tighten OCR crop to text-like content inside the ROI; fallback to original crop."""
@@ -2223,24 +2836,317 @@ class FrameParser:
             elif "stack_bb" in zones:
                 export_zone("seat_stack", "stack_bb", zones.get("stack_bb"), mode="numeric", seat_no=seat_no)
 
+        chat_runtime = self._resolve_chat_roi_runtime(image)
+        chat_coords = dict(chat_runtime.get("coordinates") or {})
+        if chat_coords:
+            x1 = int(chat_coords.get("x1", 0))
+            y1 = int(chat_coords.get("y1", 0))
+            x2 = int(chat_coords.get("x2", 0))
+            y2 = int(chat_coords.get("y2", 0))
+            if x2 > x1 and y2 > y1:
+                raw = image[y1:y2, x1:x2]
+                remap = self._remap_content_bbox(raw, mode="text")
+                base = f"{frame_stem}_chat_{chat_runtime.get('zone_name', 'chat')}"
+                raw_path = frame_dir / f"{base}_raw.png"
+                remap_path = frame_dir / f"{base}_remap.png"
+                cv2.imwrite(str(raw_path), raw)
+                if remap is not None and remap.size > 0:
+                    cv2.imwrite(str(remap_path), remap)
+                cv2.rectangle(overlay, (x1, y1), (x2, y2), (0, 165, 255), 2)
+                cv2.putText(
+                    overlay,
+                    "chat",
+                    (x1, max(15, y1 - 4)),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.45,
+                    (0, 165, 255),
+                    1,
+                    cv2.LINE_AA,
+                )
+                ocr_crop = remap if remap is not None and remap.size > 0 else raw
+                ocr = self.ocr_engine.read_text(ocr_crop, mode="text")
+                artifacts.append(
+                    {
+                        "frame": frame_name,
+                        "group": "chat_log",
+                        "seat_no": None,
+                        "zone_name": str(chat_runtime.get("zone_name") or "chat_log"),
+                        "mode": "text",
+                        "raw_path": str(raw_path),
+                        "remap_path": str(remap_path) if remap is not None and remap.size > 0 else None,
+                        "raw_metrics": crop_metrics(raw),
+                        "remap_metrics": crop_metrics(remap),
+                        "ocr_text": ocr.text or "",
+                        "ocr_confidence": ocr.confidence,
+                        "source_type": str(chat_runtime.get("source_type") or ""),
+                        "source_file": str(chat_runtime.get("source_file") or ""),
+                        "source_key": str(chat_runtime.get("source_key") or ""),
+                        "source_scope": str(chat_runtime.get("source_scope") or ""),
+                        "warnings": list(chat_runtime.get("warnings") or []),
+                    }
+                )
+
         overlay_path = frame_dir / f"{frame_stem}_overlay_problem_rois.png"
         cv2.imwrite(str(overlay_path), overlay)
         return artifacts
+
+    def _chat_event_type_count(self, analysis: Optional[Dict[str, Any]], event_type: str) -> int:
+        rows = list((analysis or {}).get("events") or [])
+        target = str(event_type or "").strip().lower()
+        if not target:
+            return 0
+        return sum(1 for row in rows if str(row.get("event_type") or "").strip().lower() == target)
+
+    def _chat_dual_path_guard_eval(
+        self,
+        baseline_analysis: Dict[str, Any],
+        candidate_analysis: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        baseline_metrics = dict((baseline_analysis or {}).get("metrics") or {})
+        candidate_metrics = dict((candidate_analysis or {}).get("metrics") or {})
+
+        baseline_matched = int(baseline_metrics.get("pattern_matched_count", 0) or 0)
+        candidate_matched = int(candidate_metrics.get("pattern_matched_count", 0) or 0)
+        baseline_unmatched = int(baseline_metrics.get("pattern_unmatched_count", 0) or 0)
+        candidate_unmatched = int(candidate_metrics.get("pattern_unmatched_count", 0) or 0)
+        baseline_score = int(baseline_metrics.get("parse_quality_score", 0) or 0)
+        candidate_score = int(candidate_metrics.get("parse_quality_score", 0) or 0)
+        baseline_posts_ante = self._chat_event_type_count(baseline_analysis, "posts_ante")
+        candidate_posts_ante = self._chat_event_type_count(candidate_analysis, "posts_ante")
+
+        matched_ge = bool(candidate_matched >= baseline_matched)
+        posts_ante_ge = bool(candidate_posts_ante >= baseline_posts_ante)
+        unmatched_le = bool(candidate_unmatched <= baseline_unmatched)
+        unmatched_lt = bool(candidate_unmatched < baseline_unmatched)
+        score_gt = bool(candidate_score > baseline_score)
+        score_ge = bool(candidate_score >= baseline_score)
+
+        guards = {
+            "pattern_matched_ge_baseline": bool(matched_ge),
+            "posts_ante_ge_baseline": bool(posts_ante_ge),
+            "pattern_unmatched_le_baseline": bool(unmatched_le),
+            "pattern_unmatched_lt_baseline": bool(unmatched_lt),
+            "parse_quality_gt_baseline": bool(score_gt),
+            "parse_quality_ge_baseline": bool(score_ge),
+        }
+        policy_current_strict = bool(matched_ge and posts_ante_ge and unmatched_le and score_gt)
+        policy_relaxed_score_ge = bool(matched_ge and posts_ante_ge and unmatched_le and score_ge)
+        policy_composite_safe = bool(matched_ge and posts_ante_ge and unmatched_lt and score_ge)
+        accepted = bool(policy_composite_safe)
+        return {
+            "accepted": bool(accepted),
+            "selected_policy": "composite_safe_unmatched_lt_score_ge",
+            "policy_eval": {
+                "current_strict": bool(policy_current_strict),
+                "relaxed_score_ge": bool(policy_relaxed_score_ge),
+                "composite_safe_unmatched_lt_score_ge": bool(policy_composite_safe),
+            },
+            "guards": guards,
+            "baseline": {
+                "pattern_matched_count": int(baseline_matched),
+                "pattern_unmatched_count": int(baseline_unmatched),
+                "parse_quality_score": int(baseline_score),
+                "posts_ante_count": int(baseline_posts_ante),
+            },
+            "candidate": {
+                "pattern_matched_count": int(candidate_matched),
+                "pattern_unmatched_count": int(candidate_unmatched),
+                "parse_quality_score": int(candidate_score),
+                "posts_ante_count": int(candidate_posts_ante),
+            },
+        }
+
+    def _forced_bet_signature(self, event: Dict[str, Any]) -> str:
+        if not isinstance(event, dict):
+            return ""
+        et = str(event.get("event_type") or "").strip().lower()
+        if et not in {"posts_small_blind", "posts_big_blind"}:
+            return ""
+        actor = str(event.get("nick_resolved") or event.get("nick_raw") or event.get("actor") or "").strip().lower()
+        amount = _safe_int(event.get("amount"))
+        if not et or not actor or amount is None:
+            return ""
+        return f"{et}|{actor}|{int(amount)}"
+
+    def _chat_try_rescue_forced_blinds(
+        self,
+        *,
+        analysis: Dict[str, Any],
+        crop: np.ndarray,
+        frame_idx: int,
+        known_nicks_map: Dict[int, str],
+        chat_state: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        posts_sb = self._chat_event_type_count(analysis, "posts_small_blind")
+        posts_bb = self._chat_event_type_count(analysis, "posts_big_blind")
+        if posts_sb > 0 and posts_bb > 0:
+            return analysis
+
+        rescue_ocr = self.ocr_engine.read_text(crop, mode="chat_lines")
+        rescue_text = str(rescue_ocr.text or "").strip()
+        if not rescue_text:
+            return analysis
+
+        rescue_parser = ChatParser()
+        rescue_analysis = rescue_parser.process_snapshot(
+            rescue_text,
+            frame_index=frame_idx,
+            known_nicks_map=known_nicks_map,
+        )
+        rescue_events = list(rescue_analysis.get("events") or [])
+        candidates: List[Dict[str, Any]] = []
+        for ev in rescue_events:
+            if not isinstance(ev, dict):
+                continue
+            et = str(ev.get("event_type") or "").strip().lower()
+            if et not in {"posts_small_blind", "posts_big_blind"}:
+                continue
+            actor = str(ev.get("nick_resolved") or ev.get("nick_raw") or "").strip()
+            amount = _safe_int(ev.get("amount"))
+            if not actor or amount is None:
+                continue
+            candidates.append(dict(ev))
+        if not candidates:
+            return analysis
+
+        existing_types = {
+            str(ev.get("event_type") or "").strip().lower()
+            for ev in list(analysis.get("events") or [])
+            if isinstance(ev, dict)
+        }
+        rescued_types = {str(t).strip().lower() for t in list(chat_state.get("forced_bet_rescued_types") or []) if str(t).strip()}
+        best_by_type: Dict[str, Dict[str, Any]] = {}
+        for ev in candidates:
+            et = str(ev.get("event_type") or "").strip().lower()
+            if et not in {"posts_small_blind", "posts_big_blind"}:
+                continue
+            score = float(ev.get("parse_confidence") or 0.0)
+            prev = best_by_type.get(et)
+            if prev is None or score > float(prev.get("parse_confidence") or 0.0):
+                best_by_type[et] = dict(ev)
+        selected_candidates: List[Dict[str, Any]] = []
+        for et in ("posts_small_blind", "posts_big_blind"):
+            if et in existing_types or et in rescued_types:
+                continue
+            cand = best_by_type.get(et)
+            if cand:
+                selected_candidates.append(cand)
+        if not selected_candidates:
+            return analysis
+
+        seen_signatures = {str(sig) for sig in list(chat_state.get("forced_bet_signatures") or []) if str(sig)}
+        existing_signatures = {
+            self._forced_bet_signature(ev)
+            for ev in list(analysis.get("events") or [])
+            if isinstance(ev, dict)
+        }
+        existing_signatures = {sig for sig in existing_signatures if sig}
+
+        events = list(analysis.get("events") or [])
+        all_events = list(analysis.get("all_events") or [])
+        players = list(analysis.get("players_from_events") or [])
+        added = 0
+        added_events: List[Dict[str, Any]] = []
+        for ev in selected_candidates:
+            sig = self._forced_bet_signature(ev)
+            if not sig or sig in seen_signatures or sig in existing_signatures:
+                continue
+            seen_signatures.add(sig)
+            existing_signatures.add(sig)
+            events.append(dict(ev))
+            all_events.append(dict(ev))
+            added_events.append(dict(ev))
+            rescued_types.add(str(ev.get("event_type") or "").strip().lower())
+            actor = str(ev.get("nick_resolved") or ev.get("nick_raw") or "").strip()
+            if actor and actor not in players:
+                players.append(actor)
+            added += 1
+
+        if added <= 0:
+            chat_state["forced_bet_signatures"] = sorted(seen_signatures)
+            chat_state["forced_bet_rescued_types"] = sorted(rescued_types)
+            return analysis
+
+        metrics = dict(analysis.get("metrics") or {})
+        matched_by_pattern = dict(metrics.get("matched_by_pattern_name") or {})
+        for ev in added_events:
+            pname = str(ev.get("pattern_name") or "").strip()
+            if pname:
+                matched_by_pattern[pname] = int(matched_by_pattern.get(pname, 0) or 0) + 1
+
+        metrics["matched_by_pattern_name"] = matched_by_pattern
+        metrics["pattern_matched_count"] = int(metrics.get("pattern_matched_count", 0) or 0) + int(added)
+        metrics["amount_extracted_count"] = int(metrics.get("amount_extracted_count", 0) or 0) + int(added)
+
+        analysis["events"] = events
+        analysis["all_events"] = all_events
+        analysis["players_from_events"] = players
+        analysis["metrics"] = metrics
+        chat_state["forced_bet_signatures"] = sorted(seen_signatures)
+        chat_state["forced_bet_rescued_types"] = sorted(rescued_types)
+        return analysis
     
     def _parse_chat_region(self, image: np.ndarray, result: FrameResult) -> None:
         """Parse chat region for actions (chat-first mode)."""
-        chat_zone_name = "chat_log" if self.roi_template.get_chat_region("chat_log") is not None else "chat_feed"
-        chat_roi = self.roi_template.get_chat_region(chat_zone_name)
-        if chat_roi is None:
+        chat_runtime = self._resolve_chat_roi_runtime(image)
+        warnings = list(chat_runtime.get("warnings") or [])
+        for code in warnings:
+            code_norm = str(code or "").strip()
+            if code_norm and code_norm not in result.parser_meta.warnings:
+                result.parser_meta.warnings.append(code_norm)
+
+        coords = dict(chat_runtime.get("coordinates") or {})
+        if not chat_runtime.get("available"):
+            result.parser_meta.chat_roi_debug = {
+                **chat_runtime,
+                "coordinates": coords,
+                "crop_size": {},
+            }
+            self._chat_roi_runtime_debug = dict(result.parser_meta.chat_roi_debug)
             result.add_low_field("chat_log")
             return
 
-        crop = self._crop_roi(image, chat_roi)
-        if crop is None:
+        x1 = int(coords.get("x1", 0))
+        y1 = int(coords.get("y1", 0))
+        x2 = int(coords.get("x2", 0))
+        y2 = int(coords.get("y2", 0))
+        crop = image[y1:y2, x1:x2]
+        if crop is None or crop.size == 0:
+            result.parser_meta.chat_roi_debug = {
+                **chat_runtime,
+                "coordinates": coords,
+                "crop_size": {},
+            }
+            self._chat_roi_runtime_debug = dict(result.parser_meta.chat_roi_debug)
             result.add_low_field("chat_log")
             return
+
+        chat_zone_name = str(chat_runtime.get("zone_name") or "chat_feed")
+        crop_h, crop_w = crop.shape[:2]
+        crop_size = {"w": int(crop_w), "h": int(crop_h)}
+        result.parser_meta.chat_roi_debug = {
+            **chat_runtime,
+            "coordinates": coords,
+            "crop_size": crop_size,
+        }
+        self._chat_roi_runtime_debug = dict(result.parser_meta.chat_roi_debug)
 
         prof = self._nick_profile_frame
+        dual_path_debug: Dict[str, Any] = {
+            "enabled": bool(self.chat_segmentation_experiment),
+            "candidate_available": False,
+            "candidate_selected": False,
+            "fallback_reason": "experiment_disabled" if not self.chat_segmentation_experiment else "candidate_not_attempted",
+            "guard_eval": {},
+        }
+        result.parser_meta.chat_dual_path_debug = dict(dual_path_debug)
+        if prof is not None:
+            prof["chat_roi_source_file"] = str(chat_runtime.get("source_file") or "")
+            prof["chat_roi_source_key"] = str(chat_runtime.get("source_key") or "")
+            prof["chat_roi_source_scope"] = str(chat_runtime.get("source_scope") or "")
+            prof["chat_roi_coordinates"] = dict(coords)
+            prof["chat_roi_crop_size"] = dict(crop_size)
+            prof["chat_roi_warning_codes"] = list(warnings)
         frame_idx = int(self._current_frame_index)
         chat_state = self._chat_state
         chat_sig = self._coarse_signature(crop, size=(56, 18))
@@ -2263,6 +3169,23 @@ class FrameParser:
         ):
             should_read = False
 
+        structured_chat_runtime: Dict[str, Any] = {
+            "available": False,
+            "reason": "disabled",
+            "blocks": [],
+            "errors": [],
+            "config_path": str(self.chat_blocks_config_path),
+        }
+        if self.enable_chat_block_reconstruction:
+            structured_chat_runtime = self._resolve_chat_blocks_for_frame(image)
+            for code in list(structured_chat_runtime.get("errors") or []):
+                code_norm = str(code or "").strip()
+                if code_norm and code_norm not in result.parser_meta.warnings:
+                    result.parser_meta.warnings.append(code_norm)
+        structured_chat_active = bool(self.enable_chat_block_reconstruction and structured_chat_runtime.get("available"))
+        if structured_chat_active:
+            should_read = True
+
         def apply_cached_snapshot() -> bool:
             cached_raw = chat_state.get("chat_raw")
             if not cached_raw:
@@ -2271,48 +3194,154 @@ class FrameParser:
             result.table_context.chat_normalized = str(chat_state.get("chat_normalized") or "")
             result.table_context.chat_lines = list(chat_state.get("chat_line_list") or [])
             result.table_context.chat_new_lines = list(chat_state.get("chat_new_lines") or [])
+            result.table_context.chat_first_seen_lines = list(chat_state.get("chat_first_seen_lines") or [])
             result.table_context.chat_duplicate_lines = list(chat_state.get("chat_duplicate_lines") or [])
             result.table_context.chat_disappeared_lines = list(chat_state.get("chat_disappeared_lines") or [])
+            result.table_context.chat_reconstruction_lines = list(chat_state.get("chat_reconstruction_lines") or [])
+            result.table_context.chat_reconstruction_new_lines = list(chat_state.get("chat_reconstruction_new_lines") or [])
+            result.table_context.chat_reconstruction_scan_mode = str(chat_state.get("chat_reconstruction_scan_mode") or "") or None
+            result.table_context.chat_reconstruction_scanned_blocks = list(chat_state.get("chat_reconstruction_scanned_blocks") or [])
+            result.table_context.chat_reconstruction_changed_blocks = list(chat_state.get("chat_reconstruction_changed_blocks") or [])
+            result.table_context.chat_reconstruction_scan_stop_block = str(chat_state.get("chat_reconstruction_scan_stop_block") or "") or None
             result.table_context.chat_noise_lines = list(chat_state.get("chat_noise_lines") or [])
             result.table_context.chat_unmatched_lines = list(chat_state.get("chat_unmatched_lines") or [])
+            result.table_context.chat_unmatched_details = list(chat_state.get("chat_unmatched_details") or [])
+            result.table_context.chat_line_classification = list(chat_state.get("chat_line_classification") or [])
+            result.table_context.chat_line_class_stats = dict(chat_state.get("chat_line_class_stats") or {})
+            result.table_context.chat_skipped_lines_count = int(chat_state.get("chat_skipped_lines_count", 0) or 0)
             result.table_context.chat_pattern_stats = dict(chat_state.get("chat_pattern_stats") or {})
             result.table_context.chat_events = list(chat_state.get("chat_events") or [])
             result.table_context.hand_id = chat_state.get("hand_id")
             result.table_context.players_from_chat = list(chat_state.get("players_from_chat") or [])
             result.table_context.chat_snapshot_reused = True
+            result.parser_meta.chat_reconstruction_debug = dict(chat_state.get("chat_reconstruction_debug") or {})
             return True
 
         if not should_read and apply_cached_snapshot():
+            result.parser_meta.chat_dual_path_debug = dict(dual_path_debug)
             if prof is not None:
                 prof["chat_ocr_reused_cache"] = int(prof.get("chat_ocr_reused_cache", 0)) + 1
                 prof["chat_ocr_skipped_read_on_change"] = int(prof.get("chat_ocr_skipped_read_on_change", 0)) + 1
                 prof["chat_read_on_change_skipped_count"] = int(prof.get("chat_read_on_change_skipped_count", 0)) + 1
                 prof["chat_cache_reuse_count"] = int(prof.get("chat_cache_reuse_count", 0)) + 1
             if self.debug_writer:
-                self.debug_writer.save_crop(crop, "chat_feed")
+                self.debug_writer.save_crop(crop, f"chat_{chat_zone_name}")
             return
 
+        known_nicks_map = dict(chat_state.get("known_nicks_map") or {})
+        analysis: Optional[Dict[str, Any]] = None
         chat_text: Optional[str] = None
+        chat_ocr_elapsed_ms = 0.0
+        reconstructed_messages_stream: List[str] = []
+        reconstruction_new_messages: List[str] = []
+        chat_reconstruction_debug: Dict[str, Any] = {
+            "enabled": bool(self.enable_chat_block_reconstruction),
+            "active": bool(structured_chat_active),
+            "config_path": str(structured_chat_runtime.get("config_path") or self.chat_blocks_config_path),
+            "available": bool(structured_chat_runtime.get("available")),
+            "reason": str(structured_chat_runtime.get("reason") or ""),
+            "errors": list(structured_chat_runtime.get("errors") or []),
+            "reference_resolution": dict(structured_chat_runtime.get("reference_resolution") or {}),
+            "frame_resolution": dict(structured_chat_runtime.get("frame_resolution") or {}),
+            "scan_mode": None,
+            "scanned_blocks": [],
+            "changed_blocks": [],
+            "scan_stopped_on_block": None,
+            "new_messages_count": 0,
+            "reconstructed_messages_count": 0,
+            "scanned_block_line_counts": {},
+            "scanned_block_raw_text": {},
+            "scanned_block_raw_lines": {},
+            "stable_match_threshold": float(self.chat_block_stable_match_threshold),
+            "message_match_threshold": float(self.chat_recon_message_match_threshold),
+            "min_bottom_scan_blocks": int(self.chat_block_min_bottom_scan_blocks),
+        }
+        result.parser_meta.chat_reconstruction_debug = dict(chat_reconstruction_debug)
+
         if prof is not None:
             prof["chat_ocr_attempts"] = int(prof.get("chat_ocr_attempts", 0)) + 1
 
-        if self._should_try_vision_first():
-            v_res = self.vision_pipeline.read_zone(
-                zone_type="chat",
-                zone_id=f"chat:{chat_zone_name}",
-                crop=crop,
-                frame_index=self._current_frame_index,
-                frame_hash=self._current_frame_hash,
+        if structured_chat_active:
+            runtime_blocks = list(structured_chat_runtime.get("blocks") or [])
+            runtime_block_by_id = {str(block.block_id): block for block in runtime_blocks if isinstance(block, ChatBlock)}
+            scanned_block_line_counts: Dict[str, int] = {}
+            scanned_block_raw_text: Dict[str, str] = {}
+            scanned_block_raw_lines: Dict[str, List[str]] = {}
+
+            def read_block_lines(block: ChatBlock) -> List[str]:
+                nonlocal chat_ocr_elapsed_ms
+                block_id = str(block.block_id)
+                runtime_block = runtime_block_by_id.get(str(block.block_id), block)
+                bx1 = max(0, int(runtime_block.x1))
+                by1 = max(0, int(runtime_block.y1))
+                bx2 = max(bx1 + 1, int(runtime_block.x2))
+                by2 = max(by1 + 1, int(runtime_block.y2))
+                block_crop = image[by1:by2, bx1:bx2]
+                if block_crop is None or block_crop.size == 0:
+                    scanned_block_line_counts[block_id] = 0
+                    scanned_block_raw_text[block_id] = ""
+                    scanned_block_raw_lines[block_id] = []
+                    return []
+                ocr_t0 = time.perf_counter()
+                ocr_result = self.ocr_engine.read_text(block_crop, mode="chat_lines")
+                chat_ocr_elapsed_ms += (time.perf_counter() - ocr_t0) * 1000.0
+                raw = str(ocr_result.text or "").replace("\r\n", "\n").replace("\r", "\n")
+                raw_split = [str(ln or "") for ln in raw.split("\n")]
+                raw_nonempty = [ln for ln in raw_split if str(ln or "").strip()]
+                lines = [str(ln or "").strip() for ln in raw_nonempty if str(ln or "").strip()]
+                if not lines and raw.strip():
+                    lines = [raw.strip()]
+                scanned_block_line_counts[block_id] = int(len(lines))
+                scanned_block_raw_text[block_id] = raw
+                scanned_block_raw_lines[block_id] = list(raw_nonempty)
+                return lines
+
+            reconstruction = self._chat_block_reconstructor.process_frame(
+                frame_index=frame_idx,
+                blocks=runtime_blocks,
+                read_block_lines=read_block_lines,
             )
-            if v_res and v_res.ok and v_res.value:
-                chat_text = str(v_res.value)
-
-        if chat_text is None:
-            ocr_result = self.ocr_engine.read_text(crop, mode="default")
-            if ocr_result.text:
-                chat_text = ocr_result.text
-
-            if chat_text is None and self._zone_mode() == "classic_first_then_vision":
+            reconstructed_messages = list(reconstruction.get("reconstructed_messages") or [])
+            reconstructed_messages_stream = list(reconstructed_messages)
+            reconstruction_new_messages = list(reconstruction.get("new_messages") or [])
+            chat_text = "\n".join(reconstructed_messages).strip()
+            if chat_text:
+                analysis = self.chat_parser.process_snapshot(
+                    chat_text,
+                    frame_index=frame_idx,
+                    known_nicks_map=known_nicks_map,
+                )
+                metrics = dict((analysis.get("metrics") or {}))
+                metrics["chat_reconstruction_mode"] = "manual_chat_blocks_structured_stream"
+                metrics["chat_reconstruction_new_messages_count"] = int(len(reconstruction.get("new_messages") or []))
+                metrics["chat_reconstruction_rebuilt_messages_count"] = int(len(reconstructed_messages))
+                analysis["metrics"] = metrics
+            chat_reconstruction_debug.update(
+                {
+                    "scan_mode": str(reconstruction.get("scan_mode") or ""),
+                    "scanned_blocks": list(reconstruction.get("scanned_blocks") or []),
+                    "changed_blocks": list(reconstruction.get("changed_blocks") or []),
+                    "scan_stopped_on_block": str(reconstruction.get("scan_stopped_on_block") or "") or None,
+                    "minimum_bottom_blocks_scanned": int(reconstruction.get("minimum_bottom_blocks_scanned") or 0),
+                    "new_messages_count": int(len(reconstruction_new_messages)),
+                    "reconstructed_messages_count": int(len(reconstructed_messages)),
+                    "overlap_count": int(reconstruction.get("overlap_count") or 0),
+                    "scanned_block_line_counts": dict(scanned_block_line_counts),
+                    "scanned_block_raw_text": dict(scanned_block_raw_text),
+                    "scanned_block_raw_lines": dict(scanned_block_raw_lines),
+                    "reconstructed_messages": list(reconstructed_messages_stream),
+                    "new_messages": list(reconstruction_new_messages),
+                    "dropped_as_seen_messages": list(reconstruction.get("dropped_as_seen_messages") or []),
+                    "continuation_stitches": list(reconstruction.get("continuation_stitches") or []),
+                    "dedup_dropped_messages": list(reconstruction.get("dedup_dropped_messages") or []),
+                    "scan_trace": list(reconstruction.get("scan_trace") or []),
+                    "ordered_block_lines": list(reconstruction.get("ordered_block_lines") or []),
+                    "ordered_visual_lines": list(reconstruction.get("ordered_visual_lines") or []),
+                }
+            )
+            result.parser_meta.chat_reconstruction_debug = dict(chat_reconstruction_debug)
+        else:
+            if self._should_try_vision_first():
                 v_res = self.vision_pipeline.read_zone(
                     zone_type="chat",
                     zone_id=f"chat:{chat_zone_name}",
@@ -2323,9 +3352,29 @@ class FrameParser:
                 if v_res and v_res.ok and v_res.value:
                     chat_text = str(v_res.value)
 
-        known_nicks_map = dict(chat_state.get("known_nicks_map") or {})
-        analysis: Optional[Dict[str, Any]] = None
-        if chat_text:
+            if chat_text is None:
+                ocr_t0 = time.perf_counter()
+                ocr_result = self.ocr_engine.read_text(crop, mode="chat")
+                chat_ocr_elapsed_ms += (time.perf_counter() - ocr_t0) * 1000.0
+                if ocr_result.text:
+                    chat_text = ocr_result.text
+
+                if chat_text is None and self._zone_mode() == "classic_first_then_vision":
+                    v_res = self.vision_pipeline.read_zone(
+                        zone_type="chat",
+                        zone_id=f"chat:{chat_zone_name}",
+                        crop=crop,
+                        frame_index=self._current_frame_index,
+                        frame_hash=self._current_frame_hash,
+                    )
+                    if v_res and v_res.ok and v_res.value:
+                        chat_text = str(v_res.value)
+
+        if chat_text and (not structured_chat_active):
+            parser_state_before: Optional[Dict[str, Any]] = None
+            if self.chat_segmentation_experiment:
+                parser_state_before = self.chat_parser.export_temporal_state()
+
             analysis = self.chat_parser.process_snapshot(
                 chat_text,
                 frame_index=frame_idx,
@@ -2336,10 +3385,15 @@ class FrameParser:
             needs_retry = bool(metrics.get("needs_targeted_retry"))
             last_retry_frame = int(chat_state.get("last_targeted_retry_frame", -1) or -1)
             retry_allowed = frame_idx - last_retry_frame >= int(self.chat_targeted_retry_cooldown)
-            if needs_retry and retry_allowed:
+            retry_new_lines = int(metrics.get("new_lines_count", 0) or 0)
+            retry_first_seen = int(metrics.get("first_seen_lines_count", 0) or 0)
+            retry_unmatched = int(metrics.get("pattern_unmatched_count", 0) or 0)
+            if needs_retry and retry_allowed and retry_new_lines > 0 and retry_first_seen > 0 and retry_unmatched >= 2:
                 if prof is not None:
                     prof["chat_targeted_retry_attempts"] = int(prof.get("chat_targeted_retry_attempts", 0)) + 1
-                retry_ocr = self.ocr_engine.read_text(crop, mode="text")
+                retry_t0 = time.perf_counter()
+                retry_ocr = self.ocr_engine.read_text(crop, mode="chat_lines")
+                chat_ocr_elapsed_ms += (time.perf_counter() - retry_t0) * 1000.0
                 retry_text = str(retry_ocr.text or "").strip()
                 if retry_text and retry_text != str(chat_text):
                     retry_analysis = self.chat_parser.process_snapshot(
@@ -2356,7 +3410,64 @@ class FrameParser:
                         if prof is not None:
                             prof["chat_targeted_retry_success"] = int(prof.get("chat_targeted_retry_success", 0)) + 1
 
+            if (
+                self.chat_segmentation_experiment
+                and parser_state_before is not None
+                and analysis is not None
+            ):
+                candidate_t0 = time.perf_counter()
+                candidate_ocr = self.ocr_engine.read_text(crop, mode="chat_lines")
+                chat_ocr_elapsed_ms += (time.perf_counter() - candidate_t0) * 1000.0
+                candidate_text = str(candidate_ocr.text or "").strip()
+                baseline_text = str(chat_text or "").strip()
+                if candidate_text and candidate_text != baseline_text:
+                    dual_path_debug["candidate_available"] = True
+                    self.chat_parser.restore_temporal_state(parser_state_before)
+                    candidate_analysis = self.chat_parser.process_snapshot(
+                        candidate_text,
+                        frame_index=frame_idx,
+                        known_nicks_map=known_nicks_map,
+                    )
+                    guard_eval = self._chat_dual_path_guard_eval(analysis, candidate_analysis)
+                    dual_path_debug["guard_eval"] = dict(guard_eval)
+                    if bool(guard_eval.get("accepted")):
+                        dual_path_debug["candidate_selected"] = True
+                        dual_path_debug["fallback_reason"] = ""
+                        chosen_text = candidate_text
+                    else:
+                        dual_path_debug["fallback_reason"] = "acceptance_guards_failed"
+                        chosen_text = baseline_text
+                    self.chat_parser.restore_temporal_state(parser_state_before)
+                    analysis = self.chat_parser.process_snapshot(
+                        chosen_text,
+                        frame_index=frame_idx,
+                        known_nicks_map=known_nicks_map,
+                    )
+                    chat_text = chosen_text
+                else:
+                    dual_path_debug["fallback_reason"] = "candidate_empty_or_same"
+
+            chat_state["dual_path_chat_ocr"] = dict(dual_path_debug)
+            result.parser_meta.chat_dual_path_debug = dict(dual_path_debug)
+            if prof is not None and self.chat_segmentation_experiment:
+                prof["chat_dual_path_attempts"] = int(prof.get("chat_dual_path_attempts", 0)) + 1
+                if bool(dual_path_debug.get("candidate_available")):
+                    prof["chat_dual_path_candidate_available"] = int(prof.get("chat_dual_path_candidate_available", 0)) + 1
+                if bool(dual_path_debug.get("candidate_selected")):
+                    prof["chat_dual_path_candidate_selected"] = int(prof.get("chat_dual_path_candidate_selected", 0)) + 1
+
         if analysis is not None:
+            ante_seen_total = int(chat_state.get("forced_bet_rescue_ante_seen_total", 0) or 0)
+            ante_seen_total += int(self._chat_event_type_count(analysis, "posts_ante"))
+            chat_state["forced_bet_rescue_ante_seen_total"] = int(ante_seen_total)
+            if ante_seen_total >= 8:
+                analysis = self._chat_try_rescue_forced_blinds(
+                    analysis=analysis,
+                    crop=crop,
+                    frame_idx=frame_idx,
+                    known_nicks_map=known_nicks_map,
+                    chat_state=chat_state,
+                )
             metrics = dict(analysis.get("metrics") or {})
             examples = dict(analysis.get("examples") or {})
 
@@ -2364,48 +3475,125 @@ class FrameParser:
             result.table_context.chat_normalized = str(analysis.get("normalized_snapshot") or "")
             result.table_context.chat_lines = list(analysis.get("line_list") or [])
             result.table_context.chat_new_lines = list(analysis.get("new_lines") or [])
+            result.table_context.chat_first_seen_lines = list(analysis.get("first_seen_lines") or [])
             result.table_context.chat_duplicate_lines = list(analysis.get("duplicate_lines") or [])
             result.table_context.chat_disappeared_lines = list(analysis.get("disappeared_lines") or [])
+            result.table_context.chat_reconstruction_lines = (
+                list(reconstructed_messages_stream) if structured_chat_active else list(analysis.get("line_list") or [])
+            )
+            result.table_context.chat_reconstruction_new_lines = (
+                list(reconstruction_new_messages) if structured_chat_active else list(analysis.get("new_lines") or [])
+            )
+            result.table_context.chat_reconstruction_scan_mode = str(chat_reconstruction_debug.get("scan_mode") or "") or None
+            result.table_context.chat_reconstruction_scanned_blocks = list(chat_reconstruction_debug.get("scanned_blocks") or [])
+            result.table_context.chat_reconstruction_changed_blocks = list(chat_reconstruction_debug.get("changed_blocks") or [])
+            result.table_context.chat_reconstruction_scan_stop_block = (
+                str(chat_reconstruction_debug.get("scan_stopped_on_block") or "") or None
+            )
             result.table_context.chat_noise_lines = list(analysis.get("noise_lines") or [])
             result.table_context.chat_unmatched_lines = list(analysis.get("unmatched_lines") or [])
+            result.table_context.chat_unmatched_details = list(analysis.get("unmatched_details") or [])
+            result.table_context.chat_line_classification = list(analysis.get("line_classification") or [])
+            result.table_context.chat_line_class_stats = dict(metrics.get("line_classification_counts") or {})
+            result.table_context.chat_skipped_lines_count = int(metrics.get("skipped_lines_count", 0) or 0)
             result.table_context.chat_pattern_stats = dict(metrics.get("matched_by_pattern_name") or {})
             result.table_context.chat_events = list(analysis.get("events") or [])
             result.table_context.hand_id = analysis.get("hand_id")
             result.table_context.players_from_chat = list(analysis.get("players_from_events") or [])
             result.table_context.chat_snapshot_reused = False
+            result.parser_meta.chat_reconstruction_debug = dict(chat_reconstruction_debug)
 
             chat_state["chat_raw"] = result.table_context.chat_raw
             chat_state["chat_normalized"] = result.table_context.chat_normalized
             chat_state["chat_line_list"] = list(result.table_context.chat_lines)
             chat_state["chat_new_lines"] = list(result.table_context.chat_new_lines)
+            chat_state["chat_first_seen_lines"] = list(result.table_context.chat_first_seen_lines)
             chat_state["chat_duplicate_lines"] = list(result.table_context.chat_duplicate_lines)
             chat_state["chat_disappeared_lines"] = list(result.table_context.chat_disappeared_lines)
+            chat_state["chat_reconstruction_lines"] = list(result.table_context.chat_reconstruction_lines)
+            chat_state["chat_reconstruction_new_lines"] = list(result.table_context.chat_reconstruction_new_lines)
+            chat_state["chat_reconstruction_scan_mode"] = result.table_context.chat_reconstruction_scan_mode
+            chat_state["chat_reconstruction_scanned_blocks"] = list(result.table_context.chat_reconstruction_scanned_blocks)
+            chat_state["chat_reconstruction_changed_blocks"] = list(result.table_context.chat_reconstruction_changed_blocks)
+            chat_state["chat_reconstruction_scan_stop_block"] = result.table_context.chat_reconstruction_scan_stop_block
+            chat_state["chat_reconstruction_debug"] = dict(chat_reconstruction_debug)
             chat_state["chat_noise_lines"] = list(result.table_context.chat_noise_lines)
             chat_state["chat_unmatched_lines"] = list(result.table_context.chat_unmatched_lines)
+            chat_state["chat_unmatched_details"] = list(result.table_context.chat_unmatched_details)
+            chat_state["chat_line_classification"] = list(result.table_context.chat_line_classification)
+            chat_state["chat_line_class_stats"] = dict(result.table_context.chat_line_class_stats or {})
+            chat_state["chat_skipped_lines_count"] = int(result.table_context.chat_skipped_lines_count or 0)
             chat_state["chat_pattern_stats"] = dict(result.table_context.chat_pattern_stats or {})
             chat_state["chat_events"] = list(result.table_context.chat_events or [])
             chat_state["chat_examples"] = dict(examples or {})
             chat_state["hand_id"] = result.table_context.hand_id
             chat_state["players_from_chat"] = list(result.table_context.players_from_chat or [])
+            chat_state["dual_path_chat_ocr"] = dict(dual_path_debug)
+            result.parser_meta.chat_dual_path_debug = dict(dual_path_debug)
 
             if prof is not None:
                 prof["chat_ocr_success"] = int(prof.get("chat_ocr_success", 0)) + 1
+                prof["chat_ocr_ms"] = float(prof.get("chat_ocr_ms", 0.0) or 0.0) + float(chat_ocr_elapsed_ms)
                 prof["chat_new_lines_count"] = int(prof.get("chat_new_lines_count", 0)) + int(metrics.get("new_lines_count", 0) or 0)
+                prof["chat_first_seen_lines_count"] = int(prof.get("chat_first_seen_lines_count", 0)) + int(metrics.get("first_seen_lines_count", 0) or 0)
                 prof["chat_duplicate_lines_skipped_count"] = int(prof.get("chat_duplicate_lines_skipped_count", 0)) + int(metrics.get("duplicate_lines_skipped_count", 0) or 0)
+                prof["chat_parse_cache_reuse_count"] = int(prof.get("chat_parse_cache_reuse_count", 0)) + int(metrics.get("line_event_cache_hits", 0) or 0)
                 prof["chat_pattern_matched_count"] = int(prof.get("chat_pattern_matched_count", 0)) + int(metrics.get("pattern_matched_count", 0) or 0)
                 prof["chat_pattern_unmatched_count"] = int(prof.get("chat_pattern_unmatched_count", 0)) + int(metrics.get("pattern_unmatched_count", 0) or 0)
+                prof["chat_lines_total_count"] = int(prof.get("chat_lines_total_count", 0)) + int(metrics.get("lines_total", 0) or 0)
+                prof["chat_skipped_lines_count"] = int(prof.get("chat_skipped_lines_count", 0)) + int(metrics.get("skipped_lines_count", 0) or 0)
+                prof["chat_line_action_candidate_count"] = int(prof.get("chat_line_action_candidate_count", 0)) + int(metrics.get("action_candidate_count", 0) or 0)
+                prof["chat_line_street_marker_candidate_count"] = int(prof.get("chat_line_street_marker_candidate_count", 0)) + int(metrics.get("street_marker_candidate_count", 0) or 0)
+                prof["chat_line_winner_or_return_candidate_count"] = int(prof.get("chat_line_winner_or_return_candidate_count", 0)) + int(metrics.get("winner_or_return_candidate_count", 0) or 0)
+                prof["chat_line_system_noise_count"] = int(prof.get("chat_line_system_noise_count", 0)) + int(metrics.get("system_noise_count", 0) or 0)
+                prof["chat_line_player_chat_count"] = int(prof.get("chat_line_player_chat_count", 0)) + int(metrics.get("player_chat_count", 0) or 0)
+                prof["chat_line_board_or_cards_candidate_count"] = int(prof.get("chat_line_board_or_cards_candidate_count", 0)) + int(metrics.get("board_or_cards_candidate_count", 0) or 0)
+                prof["chat_line_unknown_noise_count"] = int(prof.get("chat_line_unknown_noise_count", 0)) + int(metrics.get("unknown_noise_count", 0) or 0)
                 prof["chat_nick_matched_known_count"] = int(prof.get("chat_nick_matched_known_count", 0)) + int(metrics.get("nick_matched_known_count", 0) or 0)
                 prof["chat_nick_unresolved_count"] = int(prof.get("chat_nick_unresolved_count", 0)) + int(metrics.get("nick_unresolved_count", 0) or 0)
                 prof["chat_amount_extracted_count"] = int(prof.get("chat_amount_extracted_count", 0)) + int(metrics.get("amount_extracted_count", 0) or 0)
                 prof["chat_street_extracted_count"] = int(prof.get("chat_street_extracted_count", 0)) + int(metrics.get("street_extracted_count", 0) or 0)
                 prof["chat_roster_event_count"] = int(prof.get("chat_roster_event_count", 0)) + int(metrics.get("roster_event_count", 0) or 0)
                 prof["chat_win_event_count"] = int(prof.get("chat_win_event_count", 0)) + int(metrics.get("win_event_count", 0) or 0)
+                timings_ms = dict(metrics.get("timings_ms") or {})
+                prof["chat_normalization_ms"] = float(prof.get("chat_normalization_ms", 0.0) or 0.0) + float(timings_ms.get("normalization", 0.0) or 0.0)
+                prof["chat_line_diffing_ms"] = float(prof.get("chat_line_diffing_ms", 0.0) or 0.0) + float(timings_ms.get("line_diffing", 0.0) or 0.0)
+                prof["chat_pattern_matching_ms"] = float(prof.get("chat_pattern_matching_ms", 0.0) or 0.0) + float(timings_ms.get("pattern_matching", 0.0) or 0.0)
+                prof["chat_extraction_ms"] = float(prof.get("chat_extraction_ms", 0.0) or 0.0) + float(timings_ms.get("extraction", 0.0) or 0.0)
+                prof["chat_processing_total_ms"] = float(prof.get("chat_processing_total_ms", 0.0) or 0.0) + float(timings_ms.get("total", 0.0) or 0.0)
                 self._profile_merge_counter_dict(prof, "matched_by_pattern_name", dict(metrics.get("matched_by_pattern_name") or {}))
+                self._profile_merge_counter_dict(prof, "chat_unmatched_reason_counts", dict(metrics.get("unmatched_reason_counts") or {}))
+                self._profile_merge_counter_dict(prof, "chat_line_classification_counts", dict(metrics.get("line_classification_counts") or {}))
+
+                unmatched_rows = list(analysis.get("unmatched_rows") or [])
+                samples_map = dict(prof.get("chat_unmatched_line_samples") or {})
+                for row in unmatched_rows:
+                    norm = str(row.get("normalized_line") or "").strip()
+                    if not norm:
+                        continue
+                    self._nick_profile_bump_counter(prof, "chat_unmatched_line_counter", norm)
+                    if norm not in samples_map and len(samples_map) < 300:
+                        samples_map[norm] = {
+                            "raw_line": str(row.get("raw_line") or ""),
+                            "normalized_line": norm,
+                            "unmatched_reason": str(row.get("unmatched_reason") or ""),
+                            "probable_intent": str(row.get("probable_intent") or ""),
+                        }
+                prof["chat_unmatched_line_samples"] = samples_map
+
                 self._profile_extend_examples_unique(prof, "chat_examples_matched", list(examples.get("matched") or []), limit=20)
                 self._profile_extend_examples_unique(prof, "chat_examples_unmatched", list(examples.get("unmatched") or []), limit=20)
+                self._profile_extend_examples_unique(prof, "chat_examples_unmatched_detailed", list(examples.get("unmatched_detailed") or []), limit=40)
                 self._profile_extend_examples_unique(prof, "chat_examples_normalized_vs_raw", list(examples.get("normalized_vs_raw") or []), limit=20)
                 self._profile_extend_examples_unique(prof, "chat_examples_unresolved_nick", list(examples.get("unresolved_nick") or []), limit=20)
+                self._profile_extend_examples_unique(prof, "chat_examples_nick_matched_known", list(examples.get("nick_matched_known") or []), limit=20)
                 self._profile_extend_examples_unique(prof, "chat_examples_bad_ocr", list(examples.get("bad_ocr") or []), limit=20)
+                self._profile_extend_examples_unique(
+                    prof,
+                    "chat_examples_line_classification_filtered",
+                    list(examples.get("line_classification_filtered") or []),
+                    limit=40,
+                )
 
             significant_change = bool(
                 result.table_context.chat_new_lines
@@ -2415,17 +3603,21 @@ class FrameParser:
             if significant_change:
                 chat_state["transition_until_frame"] = frame_idx + int(self.chat_transition_window)
         elif apply_cached_snapshot():
+            result.parser_meta.chat_dual_path_debug = dict(dual_path_debug)
             if prof is not None:
                 prof["chat_ocr_reused_cache"] = int(prof.get("chat_ocr_reused_cache", 0)) + 1
                 prof["chat_cache_reuse_count"] = int(prof.get("chat_cache_reuse_count", 0)) + 1
+
+        if prof is not None and analysis is None and chat_ocr_elapsed_ms > 0.0:
+            prof["chat_ocr_ms"] = float(prof.get("chat_ocr_ms", 0.0) or 0.0) + float(chat_ocr_elapsed_ms)
 
         chat_state["last_signature"] = chat_sig
         chat_state["last_frame"] = frame_idx
 
         if self.debug_writer:
-            self.debug_writer.save_crop(crop, "chat_feed")
+            self.debug_writer.save_crop(crop, f"chat_{chat_zone_name}")
             if chat_text:
-                self.debug_writer.save_raw_ocr(chat_text, "chat_feed", 0.8 if self._should_try_vision_first() else 0.5)
+                self.debug_writer.save_raw_ocr(chat_text, f"chat_{chat_zone_name}", 0.8 if self._should_try_vision_first() else 0.5)
     
     def _build_seat_map(self, result: FrameResult) -> None:
         """Build seat map from parsed nicknames."""
@@ -2447,6 +3639,10 @@ class FrameParser:
         
         # Pot value - try table_regions first (chat-first), then global zones (legacy)
         pot_roi = self.roi_template.get_table_region("pot_text_region")
+        if self._manual_global_roi_applied:
+            manual_pot_roi = self.roi_template.get_global_zone("pot_value")
+            if manual_pot_roi is not None:
+                pot_roi = manual_pot_roi
         if pot_roi is None:
             pot_roi = self.roi_template.get_global_zone("pot_value")
         
@@ -3682,11 +4878,26 @@ class FrameParser:
                         signature=curr_sig,
                     )
 
-                overlay_filtered_now = bool(set(filtered_reasons).intersection({"overlay_all_caps", "overlay_noisy"}))
+                filtered_set = set(filtered_reasons)
+                overlay_filtered_now = bool(filtered_set.intersection({"overlay_all_caps", "overlay_noisy", "overlay_cyrillic"}))
                 if seat.nick is None and overlay_filtered_now and nick_state_label in {"unresolved", "coarse_scan_skip"}:
                     nick_state_label = "overlay_retry_deferred"
                     if prof is not None:
                         prof["overlay_retry_deferred_count"] = int(prof.get("overlay_retry_deferred_count", 0)) + 1
+                    if self.enable_nick_temporal_cache:
+                        streak = int(state.get("overlay_block_streak", 0) or 0) + 1
+                        state["overlay_block_streak"] = streak
+                        cooldown = int(self.nick_occlusion_retry_cooldown)
+                        if "overlay_cyrillic" in filtered_set:
+                            cooldown = int(self.nick_cyrillic_overlay_retry_cooldown)
+                        extra = min(self.nick_overlay_extra_cooldown_max, streak // self.nick_overlay_streak_step)
+                        if "overlay_cyrillic" in filtered_set and streak > 1:
+                            extra = max(extra, int(self.nick_cyrillic_overlay_retry_extra))
+                        state["blocked_until_frame"] = max(
+                            int(state.get("blocked_until_frame", -1) or -1),
+                            int(frame_idx + cooldown + extra),
+                        )
+                        self._mark_transition_recent(state, frame_idx)
                 if seat.nick is None and nick_state_label not in {"occluded", "overlay_retry_deferred", "transition_candidate_reuse", "history_candidate_reuse"}:
                     nick_state_label = "unresolved"
                 elif seat.nick and nick_state_label in {"not_parsed", "quality_gate_skip"}:
@@ -3809,7 +5020,7 @@ class FrameParser:
                 coarse_event_active = bool(coarse_slot.get("event_active")) if isinstance(coarse_slot, dict) else False
                 coarse_global_change = bool(coarse_slot.get("global_change_detected")) if isinstance(coarse_slot, dict) else False
                 coarse_stack_signal = bool(
-                    coarse_reasons_set.intersection({"stack", "name", "action", "chat", "pot", "board", "stage"})
+                    coarse_reasons_set.intersection({"stack", "name", "action", "timer", "chat", "pot", "board", "stage"})
                 )
                 coarse_transition_signal = bool(coarse_enabled and (coarse_stack_signal or coarse_global_change))
                 coarse_should_skip_heavy = bool(
@@ -3921,6 +5132,7 @@ class FrameParser:
                 stack_history_reused = False
                 stack_smoothing_recovered = False
                 stack_overlay_filtered = False
+                stack_cyrillic_overlay_hit = False
                 stack_promoted = False
                 stack_state_label = "missing"
                 stack_success = False
@@ -3970,8 +5182,10 @@ class FrameParser:
                         stack_filtered_reasons.add(reason)
                     if reason in {"empty", "no_digits", "parse_error"}:
                         stack_normalization_filtered = True
-                    if reason == "overlay_token":
+                    if reason in {"overlay_token", "overlay_cyrillic"}:
                         stack_overlay_filtered = True
+                        if reason == "overlay_cyrillic":
+                            stack_cyrillic_overlay_hit = True
 
                 if occluded_stack_now:
                     stack_overlay_filtered = True
@@ -4149,6 +5363,22 @@ class FrameParser:
                             stack_source_route = f"recovery:{recovery_tag}"
                             stack_manual_recovery_success = True
                             break
+
+                if stack_cyrillic_overlay_hit:
+                    stack_overlay_filtered = True
+                    streak = int(stack_state.get("overlay_block_streak", 0) or 0) + 1
+                    stack_state["overlay_block_streak"] = streak
+                    extra_cd = min(
+                        int(self.stack_overlay_extra_cooldown_max),
+                        int(streak // max(1, int(self.stack_overlay_streak_step))),
+                    )
+                    if streak > 1:
+                        extra_cd = max(extra_cd, int(self.stack_cyrillic_overlay_retry_extra))
+                    stack_state["blocked_until_frame"] = max(
+                        int(stack_state.get("blocked_until_frame", -1) or -1),
+                        int(frame_idx + int(self.stack_cyrillic_overlay_retry_cooldown) + extra_cd),
+                    )
+                    self._mark_stack_transition_recent(stack_state, frame_idx)
 
                 if stack_value is not None:
                     candidate_score = self._stack_candidate_score(
@@ -4499,11 +5729,11 @@ class FrameParser:
                 action_frames_since = frame_idx - last_action_frame if last_action_frame >= 0 else 10_000
                 action_changed = bool(action_delta is None or action_delta >= self.action_change_delta)
                 coarse_reasons = (coarse_slot.get("seat_change_reasons") or {}).get(seat_no, []) if isinstance(coarse_slot, dict) else []
-                action_change_signal = bool("action" in set(str(r) for r in coarse_reasons))
+                action_change_signal = bool(set(str(r) for r in coarse_reasons).intersection({"action", "timer"}))
                 overlay_trigger = bool(
                     occluded_now
                     or overlay_candidate_filtered
-                    or bool(set(filtered_reasons).intersection({"overlay_all_caps", "overlay_noisy"}))
+                    or bool(set(filtered_reasons).intersection({"overlay_all_caps", "overlay_noisy", "overlay_cyrillic"}))
                     or nick_state_label in {"overlay_retry_deferred", "transition_candidate_reuse"}
                     or overlay_action_hint is not None
                 )
@@ -4602,15 +5832,7 @@ class FrameParser:
                 if self.debug_writer:
                     self.debug_writer.save_crop(crop, f"seat_{seat_no}_cards_shown")
 
-        # Check dealer button
-        if "dealer_button" in zones:
-            crop = self._crop_roi(image, zones["dealer_button"])
-            if crop is not None:
-                # Check for white/dealer button presence
-                if np.mean(crop) > 150:
-                    seat.has_dealer_button = True
-                if self.debug_writer:
-                    self.debug_writer.save_crop(crop, f"seat_{seat_no}_dealer_button")
+        # dealer_button visual source is intentionally disabled in runtime.
 
         # Calculate seat confidence
         if seat.seat_active:
@@ -4732,7 +5954,7 @@ class FrameParser:
         for seat in self.roi_template.seats:
             seat_no = seat.get("seat_no", 0)
             for zone_name, z in seat.items():
-                if zone_name == "seat_no":
+                if zone_name in {"seat_no", "dealer_button"}:
                     continue
                 if isinstance(z, dict) and all(k in z for k in ["x", "y", "w", "h"]):
                     rois_to_draw.append({
@@ -4740,6 +5962,28 @@ class FrameParser:
                         "x": z["x"], "y": z["y"], "w": z["w"], "h": z["h"],
                         "color": (0, 255, 0)  # Green for seats
                     })
+
+        # Chat ROI from the same resolved coordinates used for OCR crop.
+        chat_debug = dict(self._chat_roi_runtime_debug or {})
+        coords = dict(chat_debug.get("coordinates") or {})
+        if coords:
+            x1 = int(coords.get("x1", 0))
+            y1 = int(coords.get("y1", 0))
+            w = int(coords.get("w", 0))
+            h = int(coords.get("h", 0))
+            if w > 0 and h > 0:
+                zone_name = str(chat_debug.get("zone_name") or "chat")
+                source_type = str(chat_debug.get("source_type") or "unknown")
+                rois_to_draw.append(
+                    {
+                        "name": f"chat_{zone_name}:{source_type}",
+                        "x": x1,
+                        "y": y1,
+                        "w": w,
+                        "h": h,
+                        "color": (0, 165, 255),  # Orange for chat
+                    }
+                )
 
         # Save debug image
         debug_path = self.debug_writer.save_debug_image(image, rois_to_draw)

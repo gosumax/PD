@@ -1,0 +1,183 @@
+{
+  "schema_version": 1,
+  "resolution": {
+    "width": 1920,
+    "height": 1080
+  },
+  "blocks": [
+    {
+      "block_id": "chat_block_01",
+      "x1": 1412,
+      "y1": 125,
+      "x2": 1888,
+      "y2": 156,
+      "order_index": 1
+    },
+    {
+      "block_id": "chat_block_02",
+      "x1": 1412,
+      "y1": 162,
+      "x2": 1889,
+      "y2": 198,
+      "order_index": 2
+    },
+    {
+      "block_id": "chat_block_03",
+      "x1": 1411,
+      "y1": 198,
+      "x2": 1887,
+      "y2": 236,
+      "order_index": 3
+    },
+    {
+      "block_id": "chat_block_04",
+      "x1": 1410,
+      "y1": 241,
+      "x2": 1887,
+      "y2": 277,
+      "order_index": 4
+    },
+    {
+      "block_id": "chat_block_05",
+      "x1": 1412,
+      "y1": 281,
+      "x2": 1888,
+      "y2": 313,
+      "order_index": 5
+    },
+    {
+      "block_id": "chat_block_06",
+      "x1": 1413,
+      "y1": 318,
+      "x2": 1887,
+      "y2": 355,
+      "order_index": 6
+    },
+    {
+      "block_id": "chat_block_07",
+      "x1": 1411,
+      "y1": 355,
+      "x2": 1887,
+      "y2": 390,
+      "order_index": 7
+    },
+    {
+      "block_id": "chat_block_08",
+      "x1": 1409,
+      "y1": 392,
+      "x2": 1887,
+      "y2": 431,
+      "order_index": 8
+    },
+    {
+      "block_id": "chat_block_09",
+      "x1": 1408,
+      "y1": 435,
+      "x2": 1887,
+      "y2": 468,
+      "order_index": 9
+    },
+    {
+      "block_id": "chat_block_10",
+      "x1": 1407,
+      "y1": 475,
+      "x2": 1887,
+      "y2": 510,
+      "order_index": 10
+    },
+    {
+      "block_id": "chat_block_11",
+      "x1": 1409,
+      "y1": 513,
+      "x2": 1886,
+      "y2": 549,
+      "order_index": 11
+    },
+    {
+      "block_id": "chat_block_12",
+      "x1": 1410,
+      "y1": 548,
+      "x2": 1890,
+      "y2": 588,
+      "order_index": 12
+    },
+    {
+      "block_id": "chat_block_13",
+      "x1": 1411,
+      "y1": 594,
+      "x2": 1887,
+      "y2": 627,
+      "order_index": 13
+    },
+    {
+      "block_id": "chat_block_14",
+      "x1": 1410,
+      "y1": 631,
+      "x2": 1888,
+      "y2": 666,
+      "order_index": 14
+    },
+    {
+      "block_id": "chat_block_15",
+      "x1": 1409,
+      "y1": 673,
+      "x2": 1887,
+      "y2": 705,
+      "order_index": 15
+    },
+    {
+      "block_id": "chat_block_16",
+      "x1": 1410,
+      "y1": 706,
+      "x2": 1889,
+      "y2": 740,
+      "order_index": 16
+    },
+    {
+      "block_id": "chat_block_17",
+      "x1": 1410,
+      "y1": 743,
+      "x2": 1888,
+      "y2": 786,
+      "order_index": 17
+    },
+    {
+      "block_id": "chat_block_18",
+      "x1": 1410,
+      "y1": 790,
+      "x2": 1890,
+      "y2": 823,
+      "order_index": 18
+    },
+    {
+      "block_id": "chat_block_19",
+      "x1": 1411,
+      "y1": 826,
+      "x2": 1891,
+      "y2": 861,
+      "order_index": 19
+    },
+    {
+      "block_id": "chat_block_20",
+      "x1": 1410,
+      "y1": 864,
+      "x2": 1888,
+      "y2": 894,
+      "order_index": 20
+    },
+    {
+      "block_id": "chat_block_21",
+      "x1": 1411,
+      "y1": 899,
+      "x2": 1890,
+      "y2": 940,
+      "order_index": 21
+    }
+  ],
+  "chat_roi": {
+    "x1": 1410,
+    "y1": 98,
+    "x2": 1888,
+    "y2": 948
+  }
+}

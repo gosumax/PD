@@ -17,6 +17,11 @@ class ParserMeta(BaseModel):
     parse_duration_ms: int = 0
     vision_stats: Dict[str, Any] = Field(default_factory=dict)
     nick_profile: Dict[str, Any] = Field(default_factory=dict)
+    warnings: List[str] = Field(default_factory=list)
+    chat_roi_debug: Dict[str, Any] = Field(default_factory=dict)
+    chat_dual_path_debug: Dict[str, Any] = Field(default_factory=dict)
+    chat_reconstruction_debug: Dict[str, Any] = Field(default_factory=dict)
+    manual_roi_debug: Dict[str, Any] = Field(default_factory=dict)
 
 
 class TableContext(BaseModel):
@@ -36,11 +41,22 @@ class TableContext(BaseModel):
     chat_normalized: Optional[str] = None
     chat_lines: List[str] = Field(default_factory=list)
     chat_new_lines: List[str] = Field(default_factory=list)
+    chat_first_seen_lines: List[str] = Field(default_factory=list)
     chat_duplicate_lines: List[str] = Field(default_factory=list)
     chat_disappeared_lines: List[str] = Field(default_factory=list)
     chat_noise_lines: List[str] = Field(default_factory=list)
     chat_unmatched_lines: List[str] = Field(default_factory=list)
+    chat_unmatched_details: List[Dict[str, Any]] = Field(default_factory=list)
+    chat_line_classification: List[Dict[str, Any]] = Field(default_factory=list)
+    chat_line_class_stats: Dict[str, int] = Field(default_factory=dict)
+    chat_skipped_lines_count: int = 0
     chat_snapshot_reused: bool = False
+    chat_reconstruction_lines: List[str] = Field(default_factory=list)
+    chat_reconstruction_new_lines: List[str] = Field(default_factory=list)
+    chat_reconstruction_scan_mode: Optional[str] = None
+    chat_reconstruction_scanned_blocks: List[str] = Field(default_factory=list)
+    chat_reconstruction_changed_blocks: List[str] = Field(default_factory=list)
+    chat_reconstruction_scan_stop_block: Optional[str] = None
     chat_pattern_stats: Dict[str, int] = Field(default_factory=dict)
     chat_events: List[Dict] = Field(default_factory=list)
     hand_id: Optional[str] = None

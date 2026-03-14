@@ -52,7 +52,8 @@ class OCREngine:
 
         Args:
             image_region: BGR or grayscale image region (numpy array)
-            mode: OCR mode - "default", "text" (for nicknames), "numeric" (for numbers)
+            mode: OCR mode - "default", "chat" (chat transcript), "text" (for nicknames), "numeric" (for numbers),
+                "chat_lines" (chat transcript candidate with preserved line structure)
 
         Returns:
             OCRResult with text and confidence
@@ -85,7 +86,13 @@ class OCREngine:
             gray = cv2.resize(gray, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_CUBIC)
         
         # Mode-specific preprocessing
-        if mode == "numeric":
+        if mode in {"chat", "chat_lines"}:
+            # Chat log keeps dense mixed text; aggressive binarization drops blind lines.
+            enhanced = cv2.convertScaleAbs(gray, alpha=1.35, beta=4)
+            clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+            enhanced = clahe.apply(enhanced)
+            thresh = enhanced
+        elif mode == "numeric":
             # For numbers: aggressive threshold, invert if dark background
             mean_val = gray.mean()
             if mean_val < 128:
@@ -122,22 +129,59 @@ class OCREngine:
                 # Default: single line
                 config = "--psm 6"
 
+            lang = "eng+rus" if mode in {"chat", "chat_lines"} else "eng"
+
             # Run OCR with confidence
             data = self._pytesseract.image_to_data(
-                processed, output_type=self._pytesseract.Output.DICT, config=config
+                processed,
+                output_type=self._pytesseract.Output.DICT,
+                config=config,
+                lang=lang,
             )
 
             # Extract text and average confidence
             texts = []
             confidences = []
+            line_words = {}
+            line_tokens = []
             for i, txt in enumerate(data["text"]):
                 if txt.strip():
                     texts.append(txt)
                     conf = data["conf"][i]
                     if conf > 0:
                         confidences.append(conf / 100.0)
+                    if mode == "chat_lines":
+                        block_num = int(data.get("block_num", [0])[i] or 0)
+                        par_num = int(data.get("par_num", [0])[i] or 0)
+                        line_num = int(data.get("line_num", [0])[i] or 0)
+                        left = int(data.get("left", [0])[i] or 0)
+                        top = int(data.get("top", [0])[i] or 0)
+                        width = int(data.get("width", [0])[i] or 0)
+                        height = int(data.get("height", [0])[i] or 0)
+                        key = (block_num, par_num, line_num)
+                        line_words.setdefault(key, []).append((left, txt.strip()))
+                        line_tokens.append(
+                            {
+                                "text": txt.strip(),
+                                "left": left,
+                                "top": top,
+                                "width": max(0, width),
+                                "height": max(0, height),
+                            }
+                        )
 
-            raw_text = " ".join(texts)
+            if mode == "chat_lines":
+                ordered_lines = self._reconstruct_chat_lines(line_tokens)
+                if not ordered_lines:
+                    for key in sorted(line_words.keys()):
+                        words = [w for _x, w in sorted(line_words[key], key=lambda x: x[0]) if w]
+                        if words:
+                            ordered_lines.append(" ".join(words).strip())
+                raw_text = "\n".join([ln for ln in ordered_lines if ln]).strip()
+                if not raw_text:
+                    raw_text = " ".join(texts)
+            else:
+                raw_text = " ".join(texts)
             avg_conf = sum(confidences) / len(confidences) if confidences else 0.0
 
             return OCRResult(
@@ -222,6 +266,83 @@ class OCREngine:
             confidence=0.0,
             raw_text="[STUB: OCR not available]"
         )
+
+    def _reconstruct_chat_lines(self, tokens: list[dict]) -> list[str]:
+        """Row-aware reconstruction used only by candidate chat_lines mode."""
+        if not tokens:
+            return []
+        heights = [int(t.get("height", 0) or 0) for t in tokens if int(t.get("height", 0) or 0) > 0]
+        median_h = sorted(heights)[len(heights) // 2] if heights else 12
+        y_threshold = max(4.0, float(median_h) * 0.55)
+        ordered = sorted(tokens, key=lambda t: (int(t.get("top", 0) or 0), int(t.get("left", 0) or 0)))
+
+        rows: list[dict] = []
+        for tok in ordered:
+            top = float(int(tok.get("top", 0) or 0))
+            h = float(max(1, int(tok.get("height", 1) or 1)))
+            y_center = top + (h / 2.0)
+            best_idx = -1
+            best_dist = 1e9
+            for i, row in enumerate(rows):
+                row_center = float(row.get("y_center", 0.0) or 0.0)
+                row_h = float(max(1, row.get("h_est", 1.0) or 1.0))
+                row_top = row_center - (row_h / 2.0)
+                row_bottom = row_center + (row_h / 2.0)
+                tok_bottom = top + h
+                overlap = max(0.0, min(row_bottom, tok_bottom) - max(row_top, top))
+                overlap_ratio = overlap / max(1.0, min(row_h, h))
+                dist = abs(row_center - y_center)
+                if dist <= y_threshold or overlap_ratio >= 0.15:
+                    if dist < best_dist:
+                        best_idx = i
+                        best_dist = dist
+            if best_idx < 0:
+                rows.append({"y_center": y_center, "h_est": h, "tokens": [tok]})
+            else:
+                row = rows[best_idx]
+                prev_count = float(len(row["tokens"]))
+                row["y_center"] = ((float(row["y_center"]) * prev_count) + y_center) / (prev_count + 1.0)
+                row["h_est"] = max(float(row["h_est"]), h)
+                row["tokens"].append(tok)
+
+        rows_sorted = sorted(rows, key=lambda r: float(r.get("y_center", 0.0) or 0.0))
+        line_texts: list[str] = []
+        for row in rows_sorted:
+            row_tokens = sorted(row.get("tokens") or [], key=lambda t: int(t.get("left", 0) or 0))
+            if not row_tokens:
+                continue
+            parts: list[str] = []
+            prev_right: Optional[int] = None
+            for tok in row_tokens:
+                text = str(tok.get("text") or "").strip()
+                if not text:
+                    continue
+                left = int(tok.get("left", 0) or 0)
+                width = int(tok.get("width", 0) or 0)
+                if prev_right is not None:
+                    gap = left - prev_right
+                    if gap > 1:
+                        parts.append(" ")
+                parts.append(text)
+                prev_right = max(left, left + max(0, width))
+            line = "".join(parts).strip()
+            if line:
+                line_texts.append(line)
+
+        if not line_texts:
+            return []
+        out: list[str] = []
+        ts_only_re = re.compile(r"^\[?\d{1,2}[:°]\d{2}\]?$")
+        symbol_only_re = re.compile(r"^(?:[@©]+)$")
+        for line in line_texts:
+            txt = str(line or "").strip()
+            if not txt:
+                continue
+            if out and (ts_only_re.fullmatch(txt) or symbol_only_re.fullmatch(txt)):
+                out[-1] = f"{out[-1]} {txt}".strip()
+                continue
+            out.append(txt)
+        return out
 
     def is_available(self) -> bool:
         """Check if real OCR is available."""

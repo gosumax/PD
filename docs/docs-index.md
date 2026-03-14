@@ -1,4 +1,4 @@
-# Parser PD — Документация
+﻿# Parser PD — Документация
 
 Индекс технической документации проекта.
 
@@ -20,6 +20,9 @@
 | [roi-map-spec.md](roi-map-spec.md) | Спецификация ROI-карты экрана |
 | [frame-parser-contract.md](frame-parser-contract.md) | Контракт input/output для frame parser |
 | [frame-parser-spec.md](frame-parser-spec.md) | ТЗ на implementation frame parser |
+| [nlhe-mtt-rules-state-layer.md](nlhe-mtt-rules-state-layer.md) | Safe rules/state validation layer для NLHE MTT и gap-analysis |
+| [logic_fallback_inference_tz.md](logic_fallback_inference_tz.md) | ТЗ по внедрению fallback inference-layer |
+| [inference-roi-step2-spec.md](inference-roi-step2-spec.md) | Шаг 2: спецификация ROI-схемы для inference-layer |
 
 ## UI и процессы
 | Файл | Назначение |

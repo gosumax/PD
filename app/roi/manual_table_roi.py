@@ -1,9 +1,10 @@
 """Unified manual ROI config helpers (8-max, 1920x1080).
 
-Schema v1 stores minimal manual zones for current stage:
+Schema v1 stores:
 - seats[*].nick (required)
 - seats[*].stack (required)
 - chat.chat_log (required)
+- global.players_left / paid_places / stage_color_banner / pot_value (optional)
 """
 
 from __future__ import annotations
@@ -17,11 +18,16 @@ SUPPORTED_RESOLUTION = (1920, 1080)
 SUPPORTED_SEATS = 8
 REQUIRED_SEAT_FIELDS = ("nick", "stack")
 ALL_SEAT_FIELDS = REQUIRED_SEAT_FIELDS
+OPTIONAL_SEAT_FIELDS = ("action_label", "bet_amount_bb")
+OPTIONAL_GLOBAL_FIELDS = ("players_left", "paid_places", "stage_color_banner", "pot_value")
+DEFAULT_MANUAL_TABLE_ROI_PATH = Path("config/manual_roi_8max_1920x1080.json")
 
 # Internal parser-zone mapping.
 SEAT_FIELD_TO_ZONE = {
     "nick": "name",
     "stack": "stack_chips",
+    "action_label": "action_label",
+    "bet_amount_bb": "bet_amount_bb",
 }
 
 
@@ -63,6 +69,7 @@ def _load_legacy_nick(raw: Mapping[str, Any]) -> Dict[str, Any]:
     return {
         "seats": seats,
         "chat": {},
+        "global": {},
     }
 
 
@@ -81,6 +88,7 @@ def _load_legacy_seat(raw: Mapping[str, Any]) -> Dict[str, Any]:
     return {
         "seats": seats,
         "chat": {},
+        "global": {},
     }
 
 
@@ -88,7 +96,7 @@ def load_manual_table_roi(path: str | Path) -> Dict[str, Any]:
     """Load unified manual ROI config or compatible legacy config."""
     p = Path(path)
     if not p.exists():
-        return {"seats": {}, "chat": {}}
+        return {"seats": {}, "chat": {}, "global": {}}
     raw = json.loads(p.read_text(encoding="utf-8"))
     if not isinstance(raw, Mapping):
         raise ValueError(f"manual roi must be object: {p}")
@@ -103,6 +111,8 @@ def load_manual_table_roi(path: str | Path) -> Dict[str, Any]:
             slot: Dict[str, Optional[Rect]] = {}
             for field in ALL_SEAT_FIELDS:
                 slot[field] = _parse_rect(seat_raw.get(field))
+            for field in OPTIONAL_SEAT_FIELDS:
+                slot[field] = _parse_rect(seat_raw.get(field))
             seats[seat_no] = slot
 
         chat: Dict[str, Optional[Rect]] = {}
@@ -110,7 +120,12 @@ def load_manual_table_roi(path: str | Path) -> Dict[str, Any]:
         if isinstance(chat_raw, Mapping):
             for name, val in chat_raw.items():
                 chat[str(name)] = _parse_rect(val)
-        return {"seats": seats, "chat": chat}
+        global_rois: Dict[str, Optional[Rect]] = {}
+        global_raw = raw.get("global")
+        if isinstance(global_raw, Mapping):
+            for name in OPTIONAL_GLOBAL_FIELDS:
+                global_rois[name] = _parse_rect(global_raw.get(name))
+        return {"seats": seats, "chat": chat, "global": global_rois}
 
     # Legacy formats.
     has_legacy_nick = any(isinstance(raw.get(seat_key(n)), list) for n in range(1, SUPPORTED_SEATS + 1))
@@ -119,7 +134,7 @@ def load_manual_table_roi(path: str | Path) -> Dict[str, Any]:
     has_legacy_seat = any(isinstance(raw.get(seat_key(n)), Mapping) for n in range(1, SUPPORTED_SEATS + 1))
     if has_legacy_seat:
         return _load_legacy_seat(raw)
-    return {"seats": {}, "chat": {}}
+    return {"seats": {}, "chat": {}, "global": {}}
 
 
 def extract_nick_rois(data: Mapping[str, Any]) -> Dict[int, Rect]:
@@ -169,11 +184,24 @@ def extract_chat_rois(data: Mapping[str, Any]) -> Dict[str, Rect]:
     return out
 
 
+def extract_global_rois(data: Mapping[str, Any]) -> Dict[str, Rect]:
+    out: Dict[str, Rect] = {}
+    global_raw = data.get("global")
+    if not isinstance(global_raw, Mapping):
+        return out
+    for name in OPTIONAL_GLOBAL_FIELDS:
+        rect = global_raw.get(name)
+        if isinstance(rect, tuple):
+            out[name] = normalize_rect(rect)
+    return out
+
+
 def save_manual_table_roi(
     path: str | Path,
     *,
     seats: Mapping[int, Mapping[str, Optional[Rect]]],
     chat: Mapping[str, Optional[Rect]],
+    global_rois: Optional[Mapping[str, Optional[Rect]]] = None,
 ) -> Path:
     """Save unified manual ROI config in deterministic order."""
     p = Path(path)
@@ -190,6 +218,13 @@ def save_manual_table_roi(
                 continue
             x1, y1, x2, y2 = normalize_rect(rect)
             row[field] = [int(x1), int(y1), int(x2), int(y2)]
+        for field in OPTIONAL_SEAT_FIELDS:
+            rect = slot.get(field)
+            if rect is None:
+                row[field] = None
+                continue
+            x1, y1, x2, y2 = normalize_rect(rect)
+            row[field] = [int(x1), int(y1), int(x2), int(y2)]
         seat_payload[seat_key(seat_no)] = row
 
     chat_payload: MutableMapping[str, Optional[list[int]]] = {}
@@ -200,16 +235,53 @@ def save_manual_table_roi(
         x1, y1, x2, y2 = normalize_rect(chat_log_rect)
         chat_payload["chat_log"] = [int(x1), int(y1), int(x2), int(y2)]
 
+    global_payload: MutableMapping[str, Optional[list[int]]] = {}
+    source = global_rois or {}
+    for field in OPTIONAL_GLOBAL_FIELDS:
+        rect = source.get(field)
+        if rect is None:
+            global_payload[field] = None
+            continue
+        x1, y1, x2, y2 = normalize_rect(rect)
+        global_payload[field] = [int(x1), int(y1), int(x2), int(y2)]
+
     payload: Dict[str, Any] = {
         "schema_version": 1,
         "table_size": "8max",
         "resolution": {"width": SUPPORTED_RESOLUTION[0], "height": SUPPORTED_RESOLUTION[1]},
         "roi_types": {
             "required": ["nick", "stack", "chat_log"],
-            "optional": [],
+            "optional": list(OPTIONAL_GLOBAL_FIELDS),
         },
         "seats": seat_payload,
         "chat": chat_payload,
+        "global": global_payload,
     }
     p.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     return p
+
+
+def apply_manual_global_roi_to_template(
+    template: Any,
+    global_rois: Mapping[str, Tuple[int, int, int, int]],
+) -> int:
+    """Patch in-memory template global zones with manual coords."""
+    if not global_rois:
+        return 0
+    if not isinstance(getattr(template, "global_zones", None), dict):
+        template.global_zones = {}
+    updated = 0
+    for zone_name, rect in global_rois.items():
+        if zone_name not in OPTIONAL_GLOBAL_FIELDS:
+            continue
+        x1, y1, x2, y2 = normalize_rect(rect)
+        zone = template.global_zones.get(zone_name)
+        if not isinstance(zone, dict):
+            zone = {}
+            template.global_zones[zone_name] = zone
+        zone["x"] = int(x1)
+        zone["y"] = int(y1)
+        zone["w"] = int(max(1, x2 - x1))
+        zone["h"] = int(max(1, y2 - y1))
+        updated += 1
+    return updated
