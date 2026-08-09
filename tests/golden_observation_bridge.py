@@ -36,6 +36,9 @@ def adapt_golden_row(
     elif "change" in row:
         kind = ObservationKind.IMAGE_SIGNAL
         raw_value = str(row["change"])
+    elif source_kind == "chunk_boundary":
+        kind = ObservationKind.IMAGE_SIGNAL
+        raw_value = "chunk_boundary"
     else:
         raise ValueError(f"golden source kind {source_kind!r} has no supported direct value")
 

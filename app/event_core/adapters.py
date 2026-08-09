@@ -6,6 +6,7 @@ from typing import Any
 
 from app.models.frame_record import FrameResult
 
+from .identity import FrameIdentity
 from .observation import (
     DiagnosticEntry,
     Observation,
@@ -135,3 +136,37 @@ def adapt_frame_result_chat(
         diagnostics=_frame_diagnostics(frame_result),
     )
     return (observation,)
+
+
+def adapt_frame_identity_chat(
+    frame_result: FrameResult,
+    *,
+    frame_identity: FrameIdentity,
+    source: ObservationSource,
+    normalizer_version: str | None = None,
+) -> tuple[Observation, ...]:
+    """Adapt chat evidence through the official typed frame identity.
+
+    Observation v1 stores integer milliseconds.  A fractional timestamp remains
+    lossless in :class:`FrameIdentity`, but cannot be copied into the legacy
+    scalar contract without truncation, so this bridge rejects it explicitly.
+    """
+
+    video_time_ms: int | None = None
+    if frame_identity.video_time_ms is not None:
+        integral = frame_identity.video_time_ms.to_integral_value()
+        if frame_identity.video_time_ms != integral:
+            raise ValueError(
+                "Observation v1 cannot represent fractional video_time_ms without precision loss"
+            )
+        video_time_ms = int(integral)
+
+    return adapt_frame_result_chat(
+        frame_result,
+        source_id=frame_identity.source_id,
+        source=source,
+        absolute_frame_index=frame_identity.absolute_frame_index,
+        video_time_ms=video_time_ms,
+        table_id=frame_identity.table_id,
+        normalizer_version=normalizer_version,
+    )

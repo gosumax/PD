@@ -15,8 +15,11 @@ MANDATORY_CASE_IDS = (
     "case_01_same_actions_in_adjacent_hands",
     "case_03_chat_message_persists_across_frames",
     "case_04_chat_scroll_replay",
+    "case_06_hand_boundary_inside_chunk",
+    "case_07_hand_boundary_at_chunk_overlap",
     "case_08_board_and_showdown_cards",
     "case_09_voluntary_shown_cards",
+    "case_10_repeated_winner_like_message",
     "case_15_stale_previous_hand_lines_after_new_hand",
 )
 
@@ -31,7 +34,21 @@ def test_mandatory_golden_cases_bridge_every_source_row(case_id: str) -> None:
     case = CASES[case_id]
     observations = adapt_golden_case(case, corpus_id=CORPUS["corpus_id"])
     assert len(observations) == len(case["source"])
-    assert len({observation.observation_id for observation in observations}) == len(observations)
+    if case_id == "case_07_hand_boundary_at_chunk_overlap":
+        assert len({observation.observation_id for observation in observations}) < len(observations)
+    else:
+        assert len({observation.observation_id for observation in observations}) == len(observations)
+
+
+def test_overlap_copies_share_observation_identity_before_any_event_dedup() -> None:
+    observations = adapt_golden_case(CASES["case_07_hand_boundary_at_chunk_overlap"])
+    by_corpus_id = {
+        _diagnostic(observation, "corpus_observation_id"): observation
+        for observation in observations
+    }
+    assert by_corpus_id["c07_o_win_a"].observation_id == by_corpus_id["c07_o_win_b"].observation_id
+    assert by_corpus_id["c07_o_h1_end_a"].observation_id == by_corpus_id["c07_o_h1_end_b"].observation_id
+    assert by_corpus_id["c07_o_h2_start_a"].observation_id == by_corpus_id["c07_o_h2_start_b"].observation_id
 
 
 def test_repeated_visibility_creates_distinct_frame_observations() -> None:

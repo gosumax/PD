@@ -104,11 +104,14 @@ def build_source_id(
     range_start_frame: int | None = None,
     range_end_frame: int | None = None,
 ) -> str:
-    """Build a portable source/range ID from a caller-owned stable key.
+    """Build the legacy Observation-v1 source/range token.
 
-    Absolute paths are rejected because moving the same media must not silently
-    create a new canonical source.  A media checksum, catalog key, capture ID,
-    or another portable session key is appropriate input.
+    This compatibility helper predates :class:`SourceIdentity` and intentionally
+    retains its range-sensitive behavior for existing callers.  New identity
+    code must use ``create_source_identity`` from ``app.event_core.identity`` so
+    chunk/range boundaries never become canonical source identity.  Absolute
+    paths remain rejected here because moving media must not change even the
+    legacy token solely because of its local path.
     """
 
     if not isinstance(stable_source_key, str) or not stable_source_key.strip():
@@ -191,7 +194,12 @@ def build_observation_id(
 
 
 class Observation(BaseModel):
-    """Strict, deeply immutable record of direct source evidence."""
+    """Strict, deeply immutable record of direct source evidence.
+
+    ``frame_index`` is the absolute zero-based frame in ``source_id``.  Callers
+    that only know a sampled/list/chunk-local position must use a typed identity
+    adapter and must not put that position here.
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
