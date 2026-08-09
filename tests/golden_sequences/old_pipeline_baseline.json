@@ -1,0 +1,21 @@
+{
+  "schema_version": "old-pipeline-comparison-v1",
+  "description": "Explicit comparison of selected domain fixtures with the pre-event-core implementation. This file never defines golden truth.",
+  "comparisons": [
+    {"case_id": "case_01_same_actions_in_adjacent_hands", "expected_status": "OLD_FAIL", "adapter": "hand_aggregator_events", "reason": "Temporal semantic dedup drops legitimate repeated blind and fold occurrences after the new hand marker."},
+    {"case_id": "case_02_ante_repeated_between_hands", "expected_status": "OLD_FAIL", "adapter": "hand_aggregator_events", "reason": "Ante dedup is actor/time based and collapses the second hand's fresh ante round."},
+    {"case_id": "case_03_chat_message_persists_across_frames", "expected_status": "OLD_PASS", "adapter": "hand_aggregator_events", "reason": "Adjacent repeated visibility of one occurrence is collapsed to one canonical event."},
+    {"case_id": "case_04_chat_scroll_replay", "expected_status": "OLD_PASS", "adapter": "hand_aggregator_events", "reason": "The replay remains within the old fold semantic window and is suppressed as the same occurrence."},
+    {"case_id": "case_05_partial_first_hand", "expected_status": "NOT_YET_WIRED", "adapter": "none", "reason": "The old hand lifecycle has no direct mapping to the corpus partial_start contract in this lightweight adapter."},
+    {"case_id": "case_06_hand_boundary_inside_chunk", "expected_status": "OLD_FAIL", "adapter": "legacy_multi_hand_wrapper", "reason": "The legacy primary output is a singular HandRecord with one hand_id and unscoped top-level actions for a multi-hand sequence."},
+    {"case_id": "case_07_hand_boundary_at_chunk_overlap", "expected_status": "NOT_YET_WIRED", "adapter": "none", "reason": "A faithful comparison requires the real chunk-manifest merge adapter; existing chunk tests cover mechanics but do not define this truth."},
+    {"case_id": "case_08_board_and_showdown_cards", "expected_status": "OLD_FAIL", "adapter": "chat_parser_board", "reason": "The old board extractor collects every cards field, including player showdown cards."},
+    {"case_id": "case_09_voluntary_shown_cards", "expected_status": "OLD_FAIL", "adapter": "chat_parser_board", "reason": "Voluntarily shown hole cards are appended to the old extracted board."},
+    {"case_id": "case_10_repeated_winner_like_message", "expected_status": "OLD_FAIL", "adapter": "hand_aggregator_events", "reason": "The second hand's identical payout is inside the semantic dedup window and is lost."},
+    {"case_id": "case_11_missing_actor_recoverable", "expected_status": "NOT_APPLICABLE", "adapter": "none", "reason": "The old output cannot express one observed action with field-level derived actor provenance without conflating the two truths."},
+    {"case_id": "case_12_missing_forced_bet", "expected_status": "NOT_APPLICABLE", "adapter": "none", "reason": "The old comparison contract does not preserve the corpus distinction between absent observation and derived forced-bet event."},
+    {"case_id": "case_13_six_max_hand", "expected_status": "OLD_PASS", "adapter": "hand_assembler_shape", "reason": "The old assembler can preserve this fully observed six-seat event-to-hand shape."},
+    {"case_id": "case_14_eight_max_hand", "expected_status": "OLD_PASS", "adapter": "hand_assembler_shape", "reason": "The old assembler supports eight seats and explicit hand-start separation for this fully observed sequence."},
+    {"case_id": "case_15_stale_previous_hand_lines_after_new_hand", "expected_status": "OLD_FAIL", "adapter": "hand_aggregator_events", "reason": "Hand-unaware temporal dedup suppresses fresh second-hand actions while stale prior-hand visibility remains in the same merge stream."}
+  ]
+}

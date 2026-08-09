@@ -1,0 +1,78 @@
+{
+  "schema_version": "golden-real-video-plan-v1",
+  "description": "Planned PokerDom source clips to replace or supplement synthetic observations later. No media is stored in Git.",
+  "clips": [
+    {
+      "clip_id": "adjacent_identical_hand_epochs",
+      "case_ids": ["case_01_same_actions_in_adjacent_hands", "case_02_ante_repeated_between_hands", "case_10_repeated_winner_like_message", "case_15_stale_previous_hand_lines_after_new_hand"],
+      "recommended_duration_sec": [20, 60],
+      "capture_window": "Start before the first forced-bet round and continue through the next hand's first action and result lines.",
+      "purpose": "Prove fresh occurrences across hand epochs while retaining stale and persistent chat observations.",
+      "status": "planned"
+    },
+    {
+      "clip_id": "chat_persistence_and_scroll",
+      "case_ids": ["case_03_chat_message_persists_across_frames", "case_04_chat_scroll_replay"],
+      "recommended_duration_sec": [10, 25],
+      "capture_window": "Include several unchanged frames, then a visible chat scroll or reposition that replays an old line.",
+      "purpose": "Calibrate repeated visibility and replay without converting either into a new poker occurrence.",
+      "status": "planned"
+    },
+    {
+      "clip_id": "range_begins_mid_hand",
+      "case_ids": ["case_05_partial_first_hand"],
+      "recommended_duration_sec": [10, 30],
+      "capture_window": "Begin after preflop has already started and retain the first visible action through a later street.",
+      "purpose": "Confirm partial_start truth and prevent fabricated hand-start or forced-bet data.",
+      "status": "planned"
+    },
+    {
+      "clip_id": "hand_boundary_near_chunk_split",
+      "case_ids": ["case_06_hand_boundary_inside_chunk", "case_07_hand_boundary_at_chunk_overlap"],
+      "recommended_duration_sec": [20, 45],
+      "capture_window": "Center the clip on a result-to-next-hand transition with enough lead and tail for two processing chunks.",
+      "purpose": "Compare chunked and unchunked hand epochs without duplicate hands, actions, or payouts.",
+      "status": "planned"
+    },
+    {
+      "clip_id": "board_and_player_card_roles",
+      "case_ids": ["case_08_board_and_showdown_cards", "case_09_voluntary_shown_cards"],
+      "recommended_duration_sec": [15, 40],
+      "capture_window": "Include the visible community board and both a showdown and, if available, a voluntary player-card reveal.",
+      "purpose": "Establish that shown hole cards never extend or overwrite the community board.",
+      "status": "planned"
+    },
+    {
+      "clip_id": "recoverable_missing_actor",
+      "case_ids": ["case_11_missing_actor_recoverable"],
+      "recommended_duration_sec": [10, 25],
+      "capture_window": "Capture confirmed seats, blind positions, action order, and one action line with unreadable actor text.",
+      "purpose": "Validate deterministic actor recovery while preserving derived provenance.",
+      "status": "planned"
+    },
+    {
+      "clip_id": "recoverable_missing_forced_bet",
+      "case_ids": ["case_12_missing_forced_bet"],
+      "recommended_duration_sec": [10, 25],
+      "capture_window": "Capture table blind indicators and deal transition while one forced-bet chat line is unreadable.",
+      "purpose": "Validate bounded forced-bet derivation with explicit evidence and reason.",
+      "status": "planned"
+    },
+    {
+      "clip_id": "six_max_complete_preflop",
+      "case_ids": ["case_13_six_max_hand"],
+      "recommended_duration_sec": [20, 45],
+      "capture_window": "Include all six seats, dealer position, forced bets, and one complete preflop action cycle.",
+      "purpose": "Anchor six-max seat and actor-order truth.",
+      "status": "planned"
+    },
+    {
+      "clip_id": "eight_max_hand_transition",
+      "case_ids": ["case_14_eight_max_hand"],
+      "recommended_duration_sec": [25, 60],
+      "capture_window": "Include all eight seats and continue from a full preflop cycle into the next hand's forced bets.",
+      "purpose": "Prevent six-max assumptions and confirm eight-max hand separation.",
+      "status": "planned"
+    }
+  ]
+}

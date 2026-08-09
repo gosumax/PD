@@ -1,0 +1,391 @@
+{
+  "schema_version": "golden-sequence-v1",
+  "corpus_id": "parser-pd-hand-sequences-foundation",
+  "description": "Domain-level source, event, and hand truth for sequence regressions before event-core migration.",
+  "cases": [
+    {
+      "case_id": "case_01_same_actions_in_adjacent_hands",
+      "description": "Identical small blind, big blind, and fold actions are legitimate new occurrences in the next hand.",
+      "source": [
+        {"observation_id": "c01_o_h1_start", "occurrence_id": "c01_occ_h1_start", "kind": "hand_marker", "frame": 0, "time_ms": 0, "hand_ref": "c01_h1", "marker": "start", "text": "Hand #101"},
+        {"observation_id": "c01_o_h1_sb", "occurrence_id": "c01_occ_h1_sb", "kind": "chat_line", "frame": 1, "time_ms": 100, "hand_ref": "c01_h1", "text": "Alice posts small blind 50"},
+        {"observation_id": "c01_o_h1_bb", "occurrence_id": "c01_occ_h1_bb", "kind": "chat_line", "frame": 2, "time_ms": 200, "hand_ref": "c01_h1", "text": "Bob posts big blind 100"},
+        {"observation_id": "c01_o_h1_fold", "occurrence_id": "c01_occ_h1_fold", "kind": "chat_line", "frame": 3, "time_ms": 300, "hand_ref": "c01_h1", "text": "Alice folds"},
+        {"observation_id": "c01_o_h1_end", "occurrence_id": "c01_occ_h1_end", "kind": "hand_marker", "frame": 4, "time_ms": 400, "hand_ref": "c01_h1", "marker": "end", "text": "Hand #101 complete"},
+        {"observation_id": "c01_o_h2_start", "occurrence_id": "c01_occ_h2_start", "kind": "hand_marker", "frame": 5, "time_ms": 500, "hand_ref": "c01_h2", "marker": "start", "text": "Hand #102"},
+        {"observation_id": "c01_o_h2_sb", "occurrence_id": "c01_occ_h2_sb", "kind": "chat_line", "frame": 6, "time_ms": 600, "hand_ref": "c01_h2", "text": "Alice posts small blind 50"},
+        {"observation_id": "c01_o_h2_bb", "occurrence_id": "c01_occ_h2_bb", "kind": "chat_line", "frame": 7, "time_ms": 700, "hand_ref": "c01_h2", "text": "Bob posts big blind 100"},
+        {"observation_id": "c01_o_h2_fold", "occurrence_id": "c01_occ_h2_fold", "kind": "chat_line", "frame": 8, "time_ms": 800, "hand_ref": "c01_h2", "text": "Alice folds"},
+        {"observation_id": "c01_o_h2_end", "occurrence_id": "c01_occ_h2_end", "kind": "hand_marker", "frame": 9, "time_ms": 900, "hand_ref": "c01_h2", "marker": "end", "text": "Hand #102 complete"}
+      ],
+      "expected_events": [
+        {"event_id": "c01_e_h1_sb", "hand_ref": "c01_h1", "event_type": "posts_small_blind", "role": "forced_bet", "truth_status": "observed", "occurrence_id": "c01_occ_h1_sb", "actor": "Alice", "amount": 50, "evidence": ["c01_o_h1_sb"], "field_truth": {"event_type": "observed", "actor": "observed", "amount": "observed"}},
+        {"event_id": "c01_e_h1_bb", "hand_ref": "c01_h1", "event_type": "posts_big_blind", "role": "forced_bet", "truth_status": "observed", "occurrence_id": "c01_occ_h1_bb", "actor": "Bob", "amount": 100, "evidence": ["c01_o_h1_bb"], "field_truth": {"event_type": "observed", "actor": "observed", "amount": "observed"}},
+        {"event_id": "c01_e_h1_fold", "hand_ref": "c01_h1", "event_type": "folds", "role": "action", "truth_status": "observed", "occurrence_id": "c01_occ_h1_fold", "actor": "Alice", "evidence": ["c01_o_h1_fold"], "field_truth": {"event_type": "observed", "actor": "observed"}},
+        {"event_id": "c01_e_h2_sb", "hand_ref": "c01_h2", "event_type": "posts_small_blind", "role": "forced_bet", "truth_status": "observed", "occurrence_id": "c01_occ_h2_sb", "actor": "Alice", "amount": 50, "evidence": ["c01_o_h2_sb"], "field_truth": {"event_type": "observed", "actor": "observed", "amount": "observed"}},
+        {"event_id": "c01_e_h2_bb", "hand_ref": "c01_h2", "event_type": "posts_big_blind", "role": "forced_bet", "truth_status": "observed", "occurrence_id": "c01_occ_h2_bb", "actor": "Bob", "amount": 100, "evidence": ["c01_o_h2_bb"], "field_truth": {"event_type": "observed", "actor": "observed", "amount": "observed"}},
+        {"event_id": "c01_e_h2_fold", "hand_ref": "c01_h2", "event_type": "folds", "role": "action", "truth_status": "observed", "occurrence_id": "c01_occ_h2_fold", "actor": "Alice", "evidence": ["c01_o_h2_fold"], "field_truth": {"event_type": "observed", "actor": "observed"}}
+      ],
+      "expected_hands": [
+        {"hand_ref": "c01_h1", "sequence_no": 1, "status": "complete", "boundary": "confirmed", "participants": ["Alice", "Bob"], "seat_map": {"1": "Alice", "2": "Bob"}, "event_ids": ["c01_e_h1_sb", "c01_e_h1_bb", "c01_e_h1_fold"], "board": [], "shown_cards": [], "winner_event_ids": [], "ambiguities": [], "actor_order": ["c01_e_h1_sb", "c01_e_h1_bb", "c01_e_h1_fold"]},
+        {"hand_ref": "c01_h2", "sequence_no": 2, "status": "complete", "boundary": "confirmed", "participants": ["Alice", "Bob"], "seat_map": {"1": "Alice", "2": "Bob"}, "event_ids": ["c01_e_h2_sb", "c01_e_h2_bb", "c01_e_h2_fold"], "board": [], "shown_cards": [], "winner_event_ids": [], "ambiguities": [], "actor_order": ["c01_e_h2_sb", "c01_e_h2_bb", "c01_e_h2_fold"]}
+      ],
+      "assertions": ["distinct_occurrences_across_hands", "identical_text_across_hands_allowed"]
+    },
+    {
+      "case_id": "case_02_ante_repeated_between_hands",
+      "description": "An identical ante round is a fresh set of events in each adjacent hand.",
+      "source": [
+        {"observation_id": "c02_o_h1_start", "occurrence_id": "c02_occ_h1_start", "kind": "hand_marker", "frame": 0, "time_ms": 0, "hand_ref": "c02_h1", "marker": "start"},
+        {"observation_id": "c02_o_h1_a", "occurrence_id": "c02_occ_h1_a", "kind": "chat_line", "frame": 1, "time_ms": 100, "hand_ref": "c02_h1", "text": "Alice posts ante 20"},
+        {"observation_id": "c02_o_h1_b", "occurrence_id": "c02_occ_h1_b", "kind": "chat_line", "frame": 2, "time_ms": 200, "hand_ref": "c02_h1", "text": "Bob posts ante 20"},
+        {"observation_id": "c02_o_h1_c", "occurrence_id": "c02_occ_h1_c", "kind": "chat_line", "frame": 3, "time_ms": 300, "hand_ref": "c02_h1", "text": "Carol posts ante 20"},
+        {"observation_id": "c02_o_h1_end", "occurrence_id": "c02_occ_h1_end", "kind": "hand_marker", "frame": 4, "time_ms": 400, "hand_ref": "c02_h1", "marker": "end"},
+        {"observation_id": "c02_o_h2_start", "occurrence_id": "c02_occ_h2_start", "kind": "hand_marker", "frame": 5, "time_ms": 500, "hand_ref": "c02_h2", "marker": "start"},
+        {"observation_id": "c02_o_h2_a", "occurrence_id": "c02_occ_h2_a", "kind": "chat_line", "frame": 6, "time_ms": 600, "hand_ref": "c02_h2", "text": "Alice posts ante 20"},
+        {"observation_id": "c02_o_h2_b", "occurrence_id": "c02_occ_h2_b", "kind": "chat_line", "frame": 7, "time_ms": 700, "hand_ref": "c02_h2", "text": "Bob posts ante 20"},
+        {"observation_id": "c02_o_h2_c", "occurrence_id": "c02_occ_h2_c", "kind": "chat_line", "frame": 8, "time_ms": 800, "hand_ref": "c02_h2", "text": "Carol posts ante 20"},
+        {"observation_id": "c02_o_h2_end", "occurrence_id": "c02_occ_h2_end", "kind": "hand_marker", "frame": 9, "time_ms": 900, "hand_ref": "c02_h2", "marker": "end"}
+      ],
+      "expected_events": [
+        {"event_id": "c02_e_h1_a", "hand_ref": "c02_h1", "event_type": "posts_ante", "role": "forced_bet", "truth_status": "observed", "occurrence_id": "c02_occ_h1_a", "actor": "Alice", "amount": 20, "evidence": ["c02_o_h1_a"], "field_truth": {"event_type": "observed", "actor": "observed", "amount": "observed"}},
+        {"event_id": "c02_e_h1_b", "hand_ref": "c02_h1", "event_type": "posts_ante", "role": "forced_bet", "truth_status": "observed", "occurrence_id": "c02_occ_h1_b", "actor": "Bob", "amount": 20, "evidence": ["c02_o_h1_b"], "field_truth": {"event_type": "observed", "actor": "observed", "amount": "observed"}},
+        {"event_id": "c02_e_h1_c", "hand_ref": "c02_h1", "event_type": "posts_ante", "role": "forced_bet", "truth_status": "observed", "occurrence_id": "c02_occ_h1_c", "actor": "Carol", "amount": 20, "evidence": ["c02_o_h1_c"], "field_truth": {"event_type": "observed", "actor": "observed", "amount": "observed"}},
+        {"event_id": "c02_e_h2_a", "hand_ref": "c02_h2", "event_type": "posts_ante", "role": "forced_bet", "truth_status": "observed", "occurrence_id": "c02_occ_h2_a", "actor": "Alice", "amount": 20, "evidence": ["c02_o_h2_a"], "field_truth": {"event_type": "observed", "actor": "observed", "amount": "observed"}},
+        {"event_id": "c02_e_h2_b", "hand_ref": "c02_h2", "event_type": "posts_ante", "role": "forced_bet", "truth_status": "observed", "occurrence_id": "c02_occ_h2_b", "actor": "Bob", "amount": 20, "evidence": ["c02_o_h2_b"], "field_truth": {"event_type": "observed", "actor": "observed", "amount": "observed"}},
+        {"event_id": "c02_e_h2_c", "hand_ref": "c02_h2", "event_type": "posts_ante", "role": "forced_bet", "truth_status": "observed", "occurrence_id": "c02_occ_h2_c", "actor": "Carol", "amount": 20, "evidence": ["c02_o_h2_c"], "field_truth": {"event_type": "observed", "actor": "observed", "amount": "observed"}}
+      ],
+      "expected_hands": [
+        {"hand_ref": "c02_h1", "sequence_no": 1, "status": "complete", "boundary": "confirmed", "participants": ["Alice", "Bob", "Carol"], "seat_map": {"1": "Alice", "2": "Bob", "3": "Carol"}, "event_ids": ["c02_e_h1_a", "c02_e_h1_b", "c02_e_h1_c"], "board": [], "shown_cards": [], "winner_event_ids": [], "ambiguities": [], "actor_order": ["c02_e_h1_a", "c02_e_h1_b", "c02_e_h1_c"]},
+        {"hand_ref": "c02_h2", "sequence_no": 2, "status": "complete", "boundary": "confirmed", "participants": ["Alice", "Bob", "Carol"], "seat_map": {"1": "Alice", "2": "Bob", "3": "Carol"}, "event_ids": ["c02_e_h2_a", "c02_e_h2_b", "c02_e_h2_c"], "board": [], "shown_cards": [], "winner_event_ids": [], "ambiguities": [], "actor_order": ["c02_e_h2_a", "c02_e_h2_b", "c02_e_h2_c"]}
+      ],
+      "assertions": ["distinct_occurrences_across_hands", "identical_text_across_hands_allowed"]
+    },
+    {
+      "case_id": "case_03_chat_message_persists_across_frames",
+      "description": "One visible chat occurrence persists across three frames but creates one poker event.",
+      "source": [
+        {"observation_id": "c03_o_start", "occurrence_id": "c03_occ_start", "kind": "hand_marker", "frame": 0, "time_ms": 0, "hand_ref": "c03_h1", "marker": "start"},
+        {"observation_id": "c03_o_fold_f1", "occurrence_id": "c03_occ_fold", "kind": "chat_line", "frame": 1, "time_ms": 100, "hand_ref": "c03_h1", "text": "Alice folds"},
+        {"observation_id": "c03_o_fold_f2", "occurrence_id": "c03_occ_fold", "kind": "chat_line", "frame": 2, "time_ms": 200, "hand_ref": "c03_h1", "text": "Alice folds"},
+        {"observation_id": "c03_o_fold_f3", "occurrence_id": "c03_occ_fold", "kind": "chat_line", "frame": 3, "time_ms": 300, "hand_ref": "c03_h1", "text": "Alice folds"},
+        {"observation_id": "c03_o_end", "occurrence_id": "c03_occ_end", "kind": "hand_marker", "frame": 4, "time_ms": 400, "hand_ref": "c03_h1", "marker": "end"}
+      ],
+      "expected_events": [
+        {"event_id": "c03_e_fold", "hand_ref": "c03_h1", "event_type": "folds", "role": "action", "truth_status": "observed", "occurrence_id": "c03_occ_fold", "actor": "Alice", "evidence": ["c03_o_fold_f1", "c03_o_fold_f2", "c03_o_fold_f3"], "field_truth": {"event_type": "observed", "actor": "observed"}}
+      ],
+      "expected_hands": [
+        {"hand_ref": "c03_h1", "sequence_no": 1, "status": "complete", "boundary": "confirmed", "participants": ["Alice", "Bob"], "seat_map": {"1": "Alice", "2": "Bob"}, "event_ids": ["c03_e_fold"], "board": [], "shown_cards": [], "winner_event_ids": [], "ambiguities": [], "actor_order": ["c03_e_fold"]}
+      ],
+      "assertions": ["repeated_visibility_single_event"]
+    },
+    {
+      "case_id": "case_04_chat_scroll_replay",
+      "description": "A previously observed line reappears after a chat scroll and remains the same occurrence.",
+      "source": [
+        {"observation_id": "c04_o_start", "occurrence_id": "c04_occ_start", "kind": "hand_marker", "frame": 0, "time_ms": 0, "hand_ref": "c04_h1", "marker": "start"},
+        {"observation_id": "c04_o_fold_initial", "occurrence_id": "c04_occ_fold", "kind": "chat_line", "frame": 1, "time_ms": 100, "hand_ref": "c04_h1", "text": "Alice folds"},
+        {"observation_id": "c04_o_scroll", "occurrence_id": "c04_occ_scroll", "kind": "chat_view_change", "frame": 6, "time_ms": 600, "hand_ref": "c04_h1", "change": "scroll_reposition"},
+        {"observation_id": "c04_o_fold_replay", "occurrence_id": "c04_occ_fold", "kind": "chat_line", "frame": 7, "time_ms": 700, "hand_ref": "c04_h1", "text": "Alice folds"},
+        {"observation_id": "c04_o_end", "occurrence_id": "c04_occ_end", "kind": "hand_marker", "frame": 8, "time_ms": 800, "hand_ref": "c04_h1", "marker": "end"}
+      ],
+      "expected_events": [
+        {"event_id": "c04_e_fold", "hand_ref": "c04_h1", "event_type": "folds", "role": "action", "truth_status": "observed", "occurrence_id": "c04_occ_fold", "actor": "Alice", "evidence": ["c04_o_fold_initial", "c04_o_fold_replay"], "field_truth": {"event_type": "observed", "actor": "observed"}}
+      ],
+      "expected_hands": [
+        {"hand_ref": "c04_h1", "sequence_no": 1, "status": "complete", "boundary": "confirmed", "participants": ["Alice", "Bob"], "seat_map": {"1": "Alice", "2": "Bob"}, "event_ids": ["c04_e_fold"], "board": [], "shown_cards": [], "winner_event_ids": [], "ambiguities": [], "actor_order": ["c04_e_fold"]}
+      ],
+      "assertions": ["replay_single_event"]
+    },
+    {
+      "case_id": "case_05_partial_first_hand",
+      "description": "The range begins mid-hand with no trustworthy hand start or forced-bet evidence.",
+      "source": [
+        {"observation_id": "c05_o_roster", "occurrence_id": "c05_occ_roster", "kind": "table_state", "frame": 0, "time_ms": 0, "hand_ref": "c05_h1", "seat_map": {"1": "Alice", "2": "Bob", "3": "Carol"}},
+        {"observation_id": "c05_o_call_unknown", "occurrence_id": "c05_occ_call_unknown", "kind": "chat_line", "frame": 1, "time_ms": 100, "hand_ref": "c05_h1", "text": "calls 200"},
+        {"observation_id": "c05_o_flop", "occurrence_id": "c05_occ_flop", "kind": "board_cards", "frame": 2, "time_ms": 200, "hand_ref": "c05_h1", "cards": ["Ah", "Kd", "7c"]},
+        {"observation_id": "c05_o_bet", "occurrence_id": "c05_occ_bet", "kind": "chat_line", "frame": 3, "time_ms": 300, "hand_ref": "c05_h1", "text": "Bob bets 300"}
+      ],
+      "expected_events": [
+        {"event_id": "c05_e_call", "hand_ref": "c05_h1", "event_type": "calls", "role": "action", "truth_status": "observed", "occurrence_id": "c05_occ_call_unknown", "actor": null, "amount": 200, "evidence": ["c05_o_call_unknown"], "field_truth": {"event_type": "observed", "actor": "ambiguous", "amount": "observed"}, "ambiguities": ["actor_not_identifiable_from_available_source"]},
+        {"event_id": "c05_e_flop", "hand_ref": "c05_h1", "event_type": "street_flop", "role": "street", "truth_status": "observed", "occurrence_id": "c05_occ_flop", "actor": null, "street": "flop", "cards": ["Ah", "Kd", "7c"], "cards_role": "board", "evidence": ["c05_o_flop"], "field_truth": {"event_type": "observed", "cards": "observed"}},
+        {"event_id": "c05_e_bet", "hand_ref": "c05_h1", "event_type": "bets", "role": "action", "truth_status": "observed", "occurrence_id": "c05_occ_bet", "actor": "Bob", "amount": 300, "street": "flop", "evidence": ["c05_o_bet"], "field_truth": {"event_type": "observed", "actor": "observed", "amount": "observed"}}
+      ],
+      "expected_hands": [
+        {"hand_ref": "c05_h1", "sequence_no": 1, "status": "partial_start", "boundary": "partial_start", "participants": ["Alice", "Bob", "Carol"], "seat_map": {"1": "Alice", "2": "Bob", "3": "Carol"}, "event_ids": ["c05_e_call", "c05_e_flop", "c05_e_bet"], "board": ["Ah", "Kd", "7c"], "shown_cards": [], "winner_event_ids": [], "ambiguities": ["missing_hand_start", "forced_bets_unobserved", "c05_e_call.actor"], "actor_order": ["c05_e_call", "c05_e_bet"]}
+      ],
+      "assertions": ["partial_start_preserved", "unknown_not_fabricated"]
+    },
+    {
+      "case_id": "case_06_hand_boundary_inside_chunk",
+      "description": "A single processing chunk contains the close of one hand and the start of another.",
+      "source": [
+        {"observation_id": "c06_o_h1_start", "occurrence_id": "c06_occ_h1_start", "kind": "hand_marker", "frame": 0, "time_ms": 0, "hand_ref": "c06_h1", "marker": "start", "chunk_ids": ["chunk_01"]},
+        {"observation_id": "c06_o_h1_sb", "occurrence_id": "c06_occ_h1_sb", "kind": "chat_line", "frame": 1, "time_ms": 100, "hand_ref": "c06_h1", "text": "Alice posts small blind 50", "chunk_ids": ["chunk_01"]},
+        {"observation_id": "c06_o_h1_bb", "occurrence_id": "c06_occ_h1_bb", "kind": "chat_line", "frame": 2, "time_ms": 200, "hand_ref": "c06_h1", "text": "Bob posts big blind 100", "chunk_ids": ["chunk_01"]},
+        {"observation_id": "c06_o_h1_fold", "occurrence_id": "c06_occ_h1_fold", "kind": "chat_line", "frame": 3, "time_ms": 300, "hand_ref": "c06_h1", "text": "Alice folds", "chunk_ids": ["chunk_01"]},
+        {"observation_id": "c06_o_h1_end", "occurrence_id": "c06_occ_h1_end", "kind": "hand_marker", "frame": 4, "time_ms": 400, "hand_ref": "c06_h1", "marker": "end", "chunk_ids": ["chunk_01"]},
+        {"observation_id": "c06_o_h2_start", "occurrence_id": "c06_occ_h2_start", "kind": "hand_marker", "frame": 5, "time_ms": 500, "hand_ref": "c06_h2", "marker": "start", "chunk_ids": ["chunk_01"]},
+        {"observation_id": "c06_o_h2_sb", "occurrence_id": "c06_occ_h2_sb", "kind": "chat_line", "frame": 6, "time_ms": 600, "hand_ref": "c06_h2", "text": "Carol posts small blind 50", "chunk_ids": ["chunk_01"]},
+        {"observation_id": "c06_o_h2_bb", "occurrence_id": "c06_occ_h2_bb", "kind": "chat_line", "frame": 7, "time_ms": 700, "hand_ref": "c06_h2", "text": "Dave posts big blind 100", "chunk_ids": ["chunk_01"]},
+        {"observation_id": "c06_o_h2_call", "occurrence_id": "c06_occ_h2_call", "kind": "chat_line", "frame": 8, "time_ms": 800, "hand_ref": "c06_h2", "text": "Carol calls 50", "chunk_ids": ["chunk_01"]},
+        {"observation_id": "c06_o_h2_end", "occurrence_id": "c06_occ_h2_end", "kind": "hand_marker", "frame": 9, "time_ms": 900, "hand_ref": "c06_h2", "marker": "end", "chunk_ids": ["chunk_01"]}
+      ],
+      "expected_events": [
+        {"event_id": "c06_e_h1_sb", "hand_ref": "c06_h1", "event_type": "posts_small_blind", "role": "forced_bet", "truth_status": "observed", "occurrence_id": "c06_occ_h1_sb", "actor": "Alice", "amount": 50, "evidence": ["c06_o_h1_sb"], "field_truth": {"event_type": "observed", "actor": "observed", "amount": "observed"}},
+        {"event_id": "c06_e_h1_bb", "hand_ref": "c06_h1", "event_type": "posts_big_blind", "role": "forced_bet", "truth_status": "observed", "occurrence_id": "c06_occ_h1_bb", "actor": "Bob", "amount": 100, "evidence": ["c06_o_h1_bb"], "field_truth": {"event_type": "observed", "actor": "observed", "amount": "observed"}},
+        {"event_id": "c06_e_h1_fold", "hand_ref": "c06_h1", "event_type": "folds", "role": "action", "truth_status": "observed", "occurrence_id": "c06_occ_h1_fold", "actor": "Alice", "evidence": ["c06_o_h1_fold"], "field_truth": {"event_type": "observed", "actor": "observed"}},
+        {"event_id": "c06_e_h2_sb", "hand_ref": "c06_h2", "event_type": "posts_small_blind", "role": "forced_bet", "truth_status": "observed", "occurrence_id": "c06_occ_h2_sb", "actor": "Carol", "amount": 50, "evidence": ["c06_o_h2_sb"], "field_truth": {"event_type": "observed", "actor": "observed", "amount": "observed"}},
+        {"event_id": "c06_e_h2_bb", "hand_ref": "c06_h2", "event_type": "posts_big_blind", "role": "forced_bet", "truth_status": "observed", "occurrence_id": "c06_occ_h2_bb", "actor": "Dave", "amount": 100, "evidence": ["c06_o_h2_bb"], "field_truth": {"event_type": "observed", "actor": "observed", "amount": "observed"}},
+        {"event_id": "c06_e_h2_call", "hand_ref": "c06_h2", "event_type": "calls", "role": "action", "truth_status": "observed", "occurrence_id": "c06_occ_h2_call", "actor": "Carol", "amount": 50, "evidence": ["c06_o_h2_call"], "field_truth": {"event_type": "observed", "actor": "observed", "amount": "observed"}}
+      ],
+      "expected_hands": [
+        {"hand_ref": "c06_h1", "sequence_no": 1, "status": "complete", "boundary": "confirmed", "participants": ["Alice", "Bob", "Carol", "Dave"], "seat_map": {"1": "Alice", "2": "Bob", "3": "Carol", "4": "Dave"}, "event_ids": ["c06_e_h1_sb", "c06_e_h1_bb", "c06_e_h1_fold"], "board": [], "shown_cards": [], "winner_event_ids": [], "ambiguities": [], "actor_order": ["c06_e_h1_sb", "c06_e_h1_bb", "c06_e_h1_fold"]},
+        {"hand_ref": "c06_h2", "sequence_no": 2, "status": "complete", "boundary": "confirmed", "participants": ["Alice", "Bob", "Carol", "Dave"], "seat_map": {"1": "Alice", "2": "Bob", "3": "Carol", "4": "Dave"}, "event_ids": ["c06_e_h2_sb", "c06_e_h2_bb", "c06_e_h2_call"], "board": [], "shown_cards": [], "winner_event_ids": [], "ambiguities": [], "actor_order": ["c06_e_h2_sb", "c06_e_h2_bb", "c06_e_h2_call"]}
+      ],
+      "assertions": ["boundary_inside_chunk"]
+    },
+    {
+      "case_id": "case_07_hand_boundary_at_chunk_overlap",
+      "description": "Duplicated overlap observations around a hand boundary produce the same truth as unchunked processing.",
+      "source": [
+        {"observation_id": "c07_o_h1_start", "occurrence_id": "c07_occ_h1_start", "kind": "hand_marker", "frame": 0, "time_ms": 0, "hand_ref": "c07_h1", "marker": "start", "chunk_ids": ["chunk_01"]},
+        {"observation_id": "c07_o_h1_sb", "occurrence_id": "c07_occ_h1_sb", "kind": "chat_line", "frame": 2, "time_ms": 200, "hand_ref": "c07_h1", "text": "Alice posts small blind 50", "chunk_ids": ["chunk_01"]},
+        {"observation_id": "c07_o_h1_bb", "occurrence_id": "c07_occ_h1_bb", "kind": "chat_line", "frame": 3, "time_ms": 300, "hand_ref": "c07_h1", "text": "Bob posts big blind 100", "chunk_ids": ["chunk_01"]},
+        {"observation_id": "c07_o_boundary", "occurrence_id": "c07_occ_boundary", "kind": "chunk_boundary", "frame": 5, "time_ms": 500, "hand_ref": null, "chunk_ids": ["chunk_01", "chunk_02"]},
+        {"observation_id": "c07_o_win_a", "occurrence_id": "c07_occ_h1_win", "kind": "chat_line", "frame": 5, "time_ms": 510, "hand_ref": "c07_h1", "text": "Alice collected 150", "chunk_ids": ["chunk_01"]},
+        {"observation_id": "c07_o_win_b", "occurrence_id": "c07_occ_h1_win", "kind": "chat_line", "frame": 5, "time_ms": 510, "hand_ref": "c07_h1", "text": "Alice collected 150", "chunk_ids": ["chunk_02"]},
+        {"observation_id": "c07_o_h1_end_a", "occurrence_id": "c07_occ_h1_end", "kind": "hand_marker", "frame": 5, "time_ms": 520, "hand_ref": "c07_h1", "marker": "end", "chunk_ids": ["chunk_01"]},
+        {"observation_id": "c07_o_h1_end_b", "occurrence_id": "c07_occ_h1_end", "kind": "hand_marker", "frame": 5, "time_ms": 520, "hand_ref": "c07_h1", "marker": "end", "chunk_ids": ["chunk_02"]},
+        {"observation_id": "c07_o_h2_start_a", "occurrence_id": "c07_occ_h2_start", "kind": "hand_marker", "frame": 6, "time_ms": 600, "hand_ref": "c07_h2", "marker": "start", "chunk_ids": ["chunk_01"]},
+        {"observation_id": "c07_o_h2_start_b", "occurrence_id": "c07_occ_h2_start", "kind": "hand_marker", "frame": 6, "time_ms": 600, "hand_ref": "c07_h2", "marker": "start", "chunk_ids": ["chunk_02"]},
+        {"observation_id": "c07_o_h2_sb", "occurrence_id": "c07_occ_h2_sb", "kind": "chat_line", "frame": 7, "time_ms": 700, "hand_ref": "c07_h2", "text": "Bob posts small blind 50", "chunk_ids": ["chunk_02"]},
+        {"observation_id": "c07_o_h2_bb", "occurrence_id": "c07_occ_h2_bb", "kind": "chat_line", "frame": 8, "time_ms": 800, "hand_ref": "c07_h2", "text": "Alice posts big blind 100", "chunk_ids": ["chunk_02"]},
+        {"observation_id": "c07_o_h2_end", "occurrence_id": "c07_occ_h2_end", "kind": "hand_marker", "frame": 9, "time_ms": 900, "hand_ref": "c07_h2", "marker": "end", "chunk_ids": ["chunk_02"]}
+      ],
+      "expected_events": [
+        {"event_id": "c07_e_h1_sb", "hand_ref": "c07_h1", "event_type": "posts_small_blind", "role": "forced_bet", "truth_status": "observed", "occurrence_id": "c07_occ_h1_sb", "actor": "Alice", "amount": 50, "evidence": ["c07_o_h1_sb"], "field_truth": {"event_type": "observed", "actor": "observed", "amount": "observed"}},
+        {"event_id": "c07_e_h1_bb", "hand_ref": "c07_h1", "event_type": "posts_big_blind", "role": "forced_bet", "truth_status": "observed", "occurrence_id": "c07_occ_h1_bb", "actor": "Bob", "amount": 100, "evidence": ["c07_o_h1_bb"], "field_truth": {"event_type": "observed", "actor": "observed", "amount": "observed"}},
+        {"event_id": "c07_e_h1_win", "hand_ref": "c07_h1", "event_type": "collected_main_pot", "role": "payout", "truth_status": "observed", "occurrence_id": "c07_occ_h1_win", "actor": "Alice", "amount": 150, "evidence": ["c07_o_win_a", "c07_o_win_b"], "field_truth": {"event_type": "observed", "actor": "observed", "amount": "observed"}},
+        {"event_id": "c07_e_h2_sb", "hand_ref": "c07_h2", "event_type": "posts_small_blind", "role": "forced_bet", "truth_status": "observed", "occurrence_id": "c07_occ_h2_sb", "actor": "Bob", "amount": 50, "evidence": ["c07_o_h2_sb"], "field_truth": {"event_type": "observed", "actor": "observed", "amount": "observed"}},
+        {"event_id": "c07_e_h2_bb", "hand_ref": "c07_h2", "event_type": "posts_big_blind", "role": "forced_bet", "truth_status": "observed", "occurrence_id": "c07_occ_h2_bb", "actor": "Alice", "amount": 100, "evidence": ["c07_o_h2_bb"], "field_truth": {"event_type": "observed", "actor": "observed", "amount": "observed"}}
+      ],
+      "expected_hands": [
+        {"hand_ref": "c07_h1", "sequence_no": 1, "status": "complete", "boundary": "confirmed", "participants": ["Alice", "Bob"], "seat_map": {"1": "Alice", "2": "Bob"}, "event_ids": ["c07_e_h1_sb", "c07_e_h1_bb", "c07_e_h1_win"], "board": [], "shown_cards": [], "winner_event_ids": ["c07_e_h1_win"], "ambiguities": [], "actor_order": ["c07_e_h1_sb", "c07_e_h1_bb"]},
+        {"hand_ref": "c07_h2", "sequence_no": 2, "status": "complete", "boundary": "confirmed", "participants": ["Alice", "Bob"], "seat_map": {"1": "Alice", "2": "Bob"}, "event_ids": ["c07_e_h2_sb", "c07_e_h2_bb"], "board": [], "shown_cards": [], "winner_event_ids": [], "ambiguities": [], "actor_order": ["c07_e_h2_sb", "c07_e_h2_bb"]}
+      ],
+      "assertions": ["chunked_equals_unchunked", "repeated_visibility_single_event"]
+    },
+    {
+      "case_id": "case_08_board_and_showdown_cards",
+      "description": "Community cards and a player's showdown cards remain separate card roles.",
+      "source": [
+        {"observation_id": "c08_o_start", "occurrence_id": "c08_occ_start", "kind": "hand_marker", "frame": 0, "time_ms": 0, "hand_ref": "c08_h1", "marker": "start"},
+        {"observation_id": "c08_o_flop", "occurrence_id": "c08_occ_flop", "kind": "board_cards", "frame": 1, "time_ms": 100, "hand_ref": "c08_h1", "cards": ["Ah", "Kd", "7c"]},
+        {"observation_id": "c08_o_show", "occurrence_id": "c08_occ_show", "kind": "shown_cards", "frame": 2, "time_ms": 200, "hand_ref": "c08_h1", "actor": "Alice", "cards": ["Qs", "Qh"]},
+        {"observation_id": "c08_o_end", "occurrence_id": "c08_occ_end", "kind": "hand_marker", "frame": 3, "time_ms": 300, "hand_ref": "c08_h1", "marker": "end"}
+      ],
+      "expected_events": [
+        {"event_id": "c08_e_flop", "hand_ref": "c08_h1", "event_type": "street_flop", "role": "street", "truth_status": "observed", "occurrence_id": "c08_occ_flop", "actor": null, "street": "flop", "cards": ["Ah", "Kd", "7c"], "cards_role": "board", "evidence": ["c08_o_flop"], "field_truth": {"event_type": "observed", "cards": "observed"}},
+        {"event_id": "c08_e_show", "hand_ref": "c08_h1", "event_type": "shows_hand", "role": "showdown", "truth_status": "observed", "occurrence_id": "c08_occ_show", "actor": "Alice", "street": "showdown", "cards": ["Qs", "Qh"], "cards_role": "shown", "evidence": ["c08_o_show"], "field_truth": {"event_type": "observed", "actor": "observed", "cards": "observed"}}
+      ],
+      "expected_hands": [
+        {"hand_ref": "c08_h1", "sequence_no": 1, "status": "complete", "boundary": "confirmed", "participants": ["Alice", "Bob"], "seat_map": {"1": "Alice", "2": "Bob"}, "event_ids": ["c08_e_flop", "c08_e_show"], "board": ["Ah", "Kd", "7c"], "shown_cards": [{"actor": "Alice", "cards": ["Qs", "Qh"], "event_id": "c08_e_show"}], "winner_event_ids": [], "ambiguities": [], "actor_order": []}
+      ],
+      "assertions": ["shown_cards_disjoint_from_board"]
+    },
+    {
+      "case_id": "case_09_voluntary_shown_cards",
+      "description": "A voluntary show confirms player cards without extending the community board.",
+      "source": [
+        {"observation_id": "c09_o_start", "occurrence_id": "c09_occ_start", "kind": "hand_marker", "frame": 0, "time_ms": 0, "hand_ref": "c09_h1", "marker": "start"},
+        {"observation_id": "c09_o_flop", "occurrence_id": "c09_occ_flop", "kind": "board_cards", "frame": 1, "time_ms": 100, "hand_ref": "c09_h1", "cards": ["2s", "5h", "9d"]},
+        {"observation_id": "c09_o_turn", "occurrence_id": "c09_occ_turn", "kind": "board_cards", "frame": 2, "time_ms": 200, "hand_ref": "c09_h1", "cards": ["Jc"]},
+        {"observation_id": "c09_o_show", "occurrence_id": "c09_occ_show", "kind": "shown_cards", "frame": 3, "time_ms": 300, "hand_ref": "c09_h1", "actor": "Bob", "cards": ["Ac", "Ad"], "show_kind": "voluntary"},
+        {"observation_id": "c09_o_end", "occurrence_id": "c09_occ_end", "kind": "hand_marker", "frame": 4, "time_ms": 400, "hand_ref": "c09_h1", "marker": "end"}
+      ],
+      "expected_events": [
+        {"event_id": "c09_e_flop", "hand_ref": "c09_h1", "event_type": "street_flop", "role": "street", "truth_status": "observed", "occurrence_id": "c09_occ_flop", "actor": null, "street": "flop", "cards": ["2s", "5h", "9d"], "cards_role": "board", "evidence": ["c09_o_flop"], "field_truth": {"event_type": "observed", "cards": "observed"}},
+        {"event_id": "c09_e_turn", "hand_ref": "c09_h1", "event_type": "street_turn", "role": "street", "truth_status": "observed", "occurrence_id": "c09_occ_turn", "actor": null, "street": "turn", "cards": ["Jc"], "cards_role": "board", "evidence": ["c09_o_turn"], "field_truth": {"event_type": "observed", "cards": "observed"}},
+        {"event_id": "c09_e_show", "hand_ref": "c09_h1", "event_type": "shows_hand", "role": "showdown", "truth_status": "observed", "occurrence_id": "c09_occ_show", "actor": "Bob", "street": "showdown", "cards": ["Ac", "Ad"], "cards_role": "shown", "show_kind": "voluntary", "evidence": ["c09_o_show"], "field_truth": {"event_type": "observed", "actor": "observed", "cards": "observed"}}
+      ],
+      "expected_hands": [
+        {"hand_ref": "c09_h1", "sequence_no": 1, "status": "complete", "boundary": "confirmed", "participants": ["Alice", "Bob"], "seat_map": {"1": "Alice", "2": "Bob"}, "event_ids": ["c09_e_flop", "c09_e_turn", "c09_e_show"], "board": ["2s", "5h", "9d", "Jc"], "shown_cards": [{"actor": "Bob", "cards": ["Ac", "Ad"], "event_id": "c09_e_show"}], "winner_event_ids": [], "ambiguities": [], "actor_order": []}
+      ],
+      "assertions": ["shown_cards_disjoint_from_board"]
+    },
+    {
+      "case_id": "case_10_repeated_winner_like_message",
+      "description": "A persistent winner line pays once per occurrence, while identical text in another hand pays again.",
+      "source": [
+        {"observation_id": "c10_o_h1_start", "occurrence_id": "c10_occ_h1_start", "kind": "hand_marker", "frame": 0, "time_ms": 0, "hand_ref": "c10_h1", "marker": "start"},
+        {"observation_id": "c10_o_h1_win_f3", "occurrence_id": "c10_occ_h1_win", "kind": "chat_line", "frame": 3, "time_ms": 300, "hand_ref": "c10_h1", "text": "Alice collected 150"},
+        {"observation_id": "c10_o_h1_win_f4", "occurrence_id": "c10_occ_h1_win", "kind": "chat_line", "frame": 4, "time_ms": 400, "hand_ref": "c10_h1", "text": "Alice collected 150"},
+        {"observation_id": "c10_o_h1_end", "occurrence_id": "c10_occ_h1_end", "kind": "hand_marker", "frame": 5, "time_ms": 500, "hand_ref": "c10_h1", "marker": "end"},
+        {"observation_id": "c10_o_h2_start", "occurrence_id": "c10_occ_h2_start", "kind": "hand_marker", "frame": 6, "time_ms": 600, "hand_ref": "c10_h2", "marker": "start"},
+        {"observation_id": "c10_o_h2_win_f8", "occurrence_id": "c10_occ_h2_win", "kind": "chat_line", "frame": 8, "time_ms": 800, "hand_ref": "c10_h2", "text": "Alice collected 150"},
+        {"observation_id": "c10_o_h2_win_f9", "occurrence_id": "c10_occ_h2_win", "kind": "chat_line", "frame": 9, "time_ms": 900, "hand_ref": "c10_h2", "text": "Alice collected 150"},
+        {"observation_id": "c10_o_h2_end", "occurrence_id": "c10_occ_h2_end", "kind": "hand_marker", "frame": 10, "time_ms": 1000, "hand_ref": "c10_h2", "marker": "end"}
+      ],
+      "expected_events": [
+        {"event_id": "c10_e_h1_win", "hand_ref": "c10_h1", "event_type": "collected_main_pot", "role": "payout", "truth_status": "observed", "occurrence_id": "c10_occ_h1_win", "actor": "Alice", "amount": 150, "evidence": ["c10_o_h1_win_f3", "c10_o_h1_win_f4"], "field_truth": {"event_type": "observed", "actor": "observed", "amount": "observed"}},
+        {"event_id": "c10_e_h2_win", "hand_ref": "c10_h2", "event_type": "collected_main_pot", "role": "payout", "truth_status": "observed", "occurrence_id": "c10_occ_h2_win", "actor": "Alice", "amount": 150, "evidence": ["c10_o_h2_win_f8", "c10_o_h2_win_f9"], "field_truth": {"event_type": "observed", "actor": "observed", "amount": "observed"}}
+      ],
+      "expected_hands": [
+        {"hand_ref": "c10_h1", "sequence_no": 1, "status": "complete", "boundary": "confirmed", "participants": ["Alice", "Bob"], "seat_map": {"1": "Alice", "2": "Bob"}, "event_ids": ["c10_e_h1_win"], "board": [], "shown_cards": [], "winner_event_ids": ["c10_e_h1_win"], "ambiguities": [], "actor_order": []},
+        {"hand_ref": "c10_h2", "sequence_no": 2, "status": "complete", "boundary": "confirmed", "participants": ["Alice", "Bob"], "seat_map": {"1": "Alice", "2": "Bob"}, "event_ids": ["c10_e_h2_win"], "board": [], "shown_cards": [], "winner_event_ids": ["c10_e_h2_win"], "ambiguities": [], "actor_order": []}
+      ],
+      "assertions": ["repeated_visibility_single_event", "distinct_occurrences_across_hands", "identical_text_across_hands_allowed"]
+    },
+    {
+      "case_id": "case_11_missing_actor_recoverable",
+      "description": "The action is observed without an actor, while roster and next-actor evidence derive Carol deterministically.",
+      "source": [
+        {"observation_id": "c11_o_start", "occurrence_id": "c11_occ_start", "kind": "hand_marker", "frame": 0, "time_ms": 0, "hand_ref": "c11_h1", "marker": "start"},
+        {"observation_id": "c11_o_roster", "occurrence_id": "c11_occ_roster", "kind": "table_state", "frame": 0, "time_ms": 10, "hand_ref": "c11_h1", "seat_map": {"1": "Alice", "2": "Bob", "3": "Carol", "4": "Dave"}},
+        {"observation_id": "c11_o_sb", "occurrence_id": "c11_occ_sb", "kind": "chat_line", "frame": 1, "time_ms": 100, "hand_ref": "c11_h1", "text": "Alice posts small blind 50"},
+        {"observation_id": "c11_o_bb", "occurrence_id": "c11_occ_bb", "kind": "chat_line", "frame": 2, "time_ms": 200, "hand_ref": "c11_h1", "text": "Bob posts big blind 100"},
+        {"observation_id": "c11_o_order", "occurrence_id": "c11_occ_order", "kind": "table_state", "frame": 2, "time_ms": 210, "hand_ref": "c11_h1", "next_actor_seat": 3},
+        {"observation_id": "c11_o_call", "occurrence_id": "c11_occ_call", "kind": "chat_line", "frame": 3, "time_ms": 300, "hand_ref": "c11_h1", "text": "calls 100", "actor_ocr": null},
+        {"observation_id": "c11_o_end", "occurrence_id": "c11_occ_end", "kind": "hand_marker", "frame": 4, "time_ms": 400, "hand_ref": "c11_h1", "marker": "end"}
+      ],
+      "expected_events": [
+        {"event_id": "c11_e_sb", "hand_ref": "c11_h1", "event_type": "posts_small_blind", "role": "forced_bet", "truth_status": "observed", "occurrence_id": "c11_occ_sb", "actor": "Alice", "amount": 50, "evidence": ["c11_o_sb"], "field_truth": {"event_type": "observed", "actor": "observed", "amount": "observed"}},
+        {"event_id": "c11_e_bb", "hand_ref": "c11_h1", "event_type": "posts_big_blind", "role": "forced_bet", "truth_status": "observed", "occurrence_id": "c11_occ_bb", "actor": "Bob", "amount": 100, "evidence": ["c11_o_bb"], "field_truth": {"event_type": "observed", "actor": "observed", "amount": "observed"}},
+        {"event_id": "c11_e_call", "hand_ref": "c11_h1", "event_type": "calls", "role": "action", "truth_status": "observed", "occurrence_id": "c11_occ_call", "actor": "Carol", "amount": 100, "evidence": ["c11_o_call"], "field_truth": {"event_type": "observed", "actor": "derived", "amount": "observed"}, "derivations": [{"field": "actor", "reason": "next_actor_seat_3_after_confirmed_blinds", "evidence": ["c11_o_roster", "c11_o_bb", "c11_o_order", "c11_o_call"]}]}
+      ],
+      "expected_hands": [
+        {"hand_ref": "c11_h1", "sequence_no": 1, "status": "complete", "boundary": "confirmed", "participants": ["Alice", "Bob", "Carol", "Dave"], "seat_map": {"1": "Alice", "2": "Bob", "3": "Carol", "4": "Dave"}, "event_ids": ["c11_e_sb", "c11_e_bb", "c11_e_call"], "board": [], "shown_cards": [], "winner_event_ids": [], "ambiguities": [], "actor_order": ["c11_e_sb", "c11_e_bb", "c11_e_call"]}
+      ],
+      "assertions": ["derived_evidence_separated"]
+    },
+    {
+      "case_id": "case_12_missing_forced_bet",
+      "description": "A missing OCR big blind is derived only from explicit table blind and seat-role evidence.",
+      "source": [
+        {"observation_id": "c12_o_start", "occurrence_id": "c12_occ_start", "kind": "hand_marker", "frame": 0, "time_ms": 0, "hand_ref": "c12_h1", "marker": "start"},
+        {"observation_id": "c12_o_table", "occurrence_id": "c12_occ_table", "kind": "table_state", "frame": 0, "time_ms": 10, "hand_ref": "c12_h1", "seat_map": {"1": "Alice", "2": "Bob", "3": "Carol"}, "blind_level": {"small_blind": 50, "big_blind": 100}, "seat_roles": {"small_blind": 1, "big_blind": 2}},
+        {"observation_id": "c12_o_sb", "occurrence_id": "c12_occ_sb", "kind": "chat_line", "frame": 1, "time_ms": 100, "hand_ref": "c12_h1", "text": "Alice posts small blind 50"},
+        {"observation_id": "c12_o_deal", "occurrence_id": "c12_occ_deal", "kind": "table_state", "frame": 2, "time_ms": 200, "hand_ref": "c12_h1", "hole_cards_dealt": true},
+        {"observation_id": "c12_o_end", "occurrence_id": "c12_occ_end", "kind": "hand_marker", "frame": 3, "time_ms": 300, "hand_ref": "c12_h1", "marker": "end"}
+      ],
+      "expected_events": [
+        {"event_id": "c12_e_sb", "hand_ref": "c12_h1", "event_type": "posts_small_blind", "role": "forced_bet", "truth_status": "observed", "occurrence_id": "c12_occ_sb", "actor": "Alice", "amount": 50, "evidence": ["c12_o_sb"], "field_truth": {"event_type": "observed", "actor": "observed", "amount": "observed"}},
+        {"event_id": "c12_e_bb", "hand_ref": "c12_h1", "event_type": "posts_big_blind", "role": "forced_bet", "truth_status": "derived", "occurrence_id": "c12_derived_bb", "actor": "Bob", "amount": 100, "evidence": ["c12_o_table", "c12_o_deal"], "field_truth": {"event_type": "derived", "actor": "derived", "amount": "derived"}, "derivations": [{"field": "event_type", "reason": "confirmed_big_blind_seat_and_deal_state", "evidence": ["c12_o_table", "c12_o_deal"]}, {"field": "actor", "reason": "table_role_maps_big_blind_to_seat_2", "evidence": ["c12_o_table"]}, {"field": "amount", "reason": "table_blind_level_reports_big_blind_100", "evidence": ["c12_o_table"]}]}
+      ],
+      "expected_hands": [
+        {"hand_ref": "c12_h1", "sequence_no": 1, "status": "complete", "boundary": "confirmed", "participants": ["Alice", "Bob", "Carol"], "seat_map": {"1": "Alice", "2": "Bob", "3": "Carol"}, "event_ids": ["c12_e_sb", "c12_e_bb"], "board": [], "shown_cards": [], "winner_event_ids": [], "ambiguities": [], "actor_order": ["c12_e_sb", "c12_e_bb"]}
+      ],
+      "assertions": ["derived_evidence_separated"]
+    },
+    {
+      "case_id": "case_13_six_max_hand",
+      "description": "A normal six-max preflop sequence preserves six seats, forced bets, and actor order.",
+      "source": [
+        {"observation_id": "c13_o_start", "occurrence_id": "c13_occ_start", "kind": "hand_marker", "frame": 0, "time_ms": 0, "hand_ref": "c13_h1", "marker": "start"},
+        {"observation_id": "c13_o_roster", "occurrence_id": "c13_occ_roster", "kind": "table_state", "frame": 0, "time_ms": 10, "hand_ref": "c13_h1", "seat_map": {"1": "P1", "2": "P2", "3": "P3", "4": "P4", "5": "P5", "6": "P6"}, "button_seat": 1},
+        {"observation_id": "c13_o_sb", "occurrence_id": "c13_occ_sb", "kind": "chat_line", "frame": 1, "time_ms": 100, "hand_ref": "c13_h1", "text": "P2 posts small blind 50"},
+        {"observation_id": "c13_o_bb", "occurrence_id": "c13_occ_bb", "kind": "chat_line", "frame": 2, "time_ms": 200, "hand_ref": "c13_h1", "text": "P3 posts big blind 100"},
+        {"observation_id": "c13_o_p4_fold", "occurrence_id": "c13_occ_p4_fold", "kind": "chat_line", "frame": 3, "time_ms": 300, "hand_ref": "c13_h1", "text": "P4 folds"},
+        {"observation_id": "c13_o_p5_call", "occurrence_id": "c13_occ_p5_call", "kind": "chat_line", "frame": 4, "time_ms": 400, "hand_ref": "c13_h1", "text": "P5 calls 100"},
+        {"observation_id": "c13_o_p6_fold", "occurrence_id": "c13_occ_p6_fold", "kind": "chat_line", "frame": 5, "time_ms": 500, "hand_ref": "c13_h1", "text": "P6 folds"},
+        {"observation_id": "c13_o_p1_raise", "occurrence_id": "c13_occ_p1_raise", "kind": "chat_line", "frame": 6, "time_ms": 600, "hand_ref": "c13_h1", "text": "P1 raises to 300"},
+        {"observation_id": "c13_o_p2_fold", "occurrence_id": "c13_occ_p2_fold", "kind": "chat_line", "frame": 7, "time_ms": 700, "hand_ref": "c13_h1", "text": "P2 folds"},
+        {"observation_id": "c13_o_p3_call", "occurrence_id": "c13_occ_p3_call", "kind": "chat_line", "frame": 8, "time_ms": 800, "hand_ref": "c13_h1", "text": "P3 calls 200"},
+        {"observation_id": "c13_o_p5_call2", "occurrence_id": "c13_occ_p5_call2", "kind": "chat_line", "frame": 9, "time_ms": 900, "hand_ref": "c13_h1", "text": "P5 calls 200"},
+        {"observation_id": "c13_o_end", "occurrence_id": "c13_occ_end", "kind": "hand_marker", "frame": 10, "time_ms": 1000, "hand_ref": "c13_h1", "marker": "end"}
+      ],
+      "expected_events": [
+        {"event_id": "c13_e_sb", "hand_ref": "c13_h1", "event_type": "posts_small_blind", "role": "forced_bet", "truth_status": "observed", "occurrence_id": "c13_occ_sb", "actor": "P2", "amount": 50, "evidence": ["c13_o_sb"], "field_truth": {"event_type": "observed", "actor": "observed", "amount": "observed"}},
+        {"event_id": "c13_e_bb", "hand_ref": "c13_h1", "event_type": "posts_big_blind", "role": "forced_bet", "truth_status": "observed", "occurrence_id": "c13_occ_bb", "actor": "P3", "amount": 100, "evidence": ["c13_o_bb"], "field_truth": {"event_type": "observed", "actor": "observed", "amount": "observed"}},
+        {"event_id": "c13_e_p4_fold", "hand_ref": "c13_h1", "event_type": "folds", "role": "action", "truth_status": "observed", "occurrence_id": "c13_occ_p4_fold", "actor": "P4", "evidence": ["c13_o_p4_fold"], "field_truth": {"event_type": "observed", "actor": "observed"}},
+        {"event_id": "c13_e_p5_call", "hand_ref": "c13_h1", "event_type": "calls", "role": "action", "truth_status": "observed", "occurrence_id": "c13_occ_p5_call", "actor": "P5", "amount": 100, "evidence": ["c13_o_p5_call"], "field_truth": {"event_type": "observed", "actor": "observed", "amount": "observed"}},
+        {"event_id": "c13_e_p6_fold", "hand_ref": "c13_h1", "event_type": "folds", "role": "action", "truth_status": "observed", "occurrence_id": "c13_occ_p6_fold", "actor": "P6", "evidence": ["c13_o_p6_fold"], "field_truth": {"event_type": "observed", "actor": "observed"}},
+        {"event_id": "c13_e_p1_raise", "hand_ref": "c13_h1", "event_type": "raises_to", "role": "action", "truth_status": "observed", "occurrence_id": "c13_occ_p1_raise", "actor": "P1", "amount": 300, "evidence": ["c13_o_p1_raise"], "field_truth": {"event_type": "observed", "actor": "observed", "amount": "observed"}},
+        {"event_id": "c13_e_p2_fold", "hand_ref": "c13_h1", "event_type": "folds", "role": "action", "truth_status": "observed", "occurrence_id": "c13_occ_p2_fold", "actor": "P2", "evidence": ["c13_o_p2_fold"], "field_truth": {"event_type": "observed", "actor": "observed"}},
+        {"event_id": "c13_e_p3_call", "hand_ref": "c13_h1", "event_type": "calls", "role": "action", "truth_status": "observed", "occurrence_id": "c13_occ_p3_call", "actor": "P3", "amount": 200, "evidence": ["c13_o_p3_call"], "field_truth": {"event_type": "observed", "actor": "observed", "amount": "observed"}},
+        {"event_id": "c13_e_p5_call2", "hand_ref": "c13_h1", "event_type": "calls", "role": "action", "truth_status": "observed", "occurrence_id": "c13_occ_p5_call2", "actor": "P5", "amount": 200, "evidence": ["c13_o_p5_call2"], "field_truth": {"event_type": "observed", "actor": "observed", "amount": "observed"}}
+      ],
+      "expected_hands": [
+        {"hand_ref": "c13_h1", "sequence_no": 1, "status": "complete", "boundary": "confirmed", "participants": ["P1", "P2", "P3", "P4", "P5", "P6"], "seat_map": {"1": "P1", "2": "P2", "3": "P3", "4": "P4", "5": "P5", "6": "P6"}, "button_seat": 1, "event_ids": ["c13_e_sb", "c13_e_bb", "c13_e_p4_fold", "c13_e_p5_call", "c13_e_p6_fold", "c13_e_p1_raise", "c13_e_p2_fold", "c13_e_p3_call", "c13_e_p5_call2"], "board": [], "shown_cards": [], "winner_event_ids": [], "ambiguities": [], "actor_order": ["c13_e_p4_fold", "c13_e_p5_call", "c13_e_p6_fold", "c13_e_p1_raise", "c13_e_p2_fold", "c13_e_p3_call", "c13_e_p5_call2"]}
+      ],
+      "assertions": ["six_max_seat_order"]
+    },
+    {
+      "case_id": "case_14_eight_max_hand",
+      "description": "An eight-max sequence and the next hand preserve all eight seats and separate forced-bet epochs.",
+      "source": [
+        {"observation_id": "c14_o_h1_start", "occurrence_id": "c14_occ_h1_start", "kind": "hand_marker", "frame": 0, "time_ms": 0, "hand_ref": "c14_h1", "marker": "start"},
+        {"observation_id": "c14_o_roster", "occurrence_id": "c14_occ_roster", "kind": "table_state", "frame": 0, "time_ms": 10, "hand_ref": "c14_h1", "seat_map": {"1": "P1", "2": "P2", "3": "P3", "4": "P4", "5": "P5", "6": "P6", "7": "P7", "8": "P8"}, "button_seat": 1},
+        {"observation_id": "c14_o_h1_sb", "occurrence_id": "c14_occ_h1_sb", "kind": "chat_line", "frame": 1, "time_ms": 100, "hand_ref": "c14_h1", "text": "P2 posts small blind 50"},
+        {"observation_id": "c14_o_h1_bb", "occurrence_id": "c14_occ_h1_bb", "kind": "chat_line", "frame": 2, "time_ms": 200, "hand_ref": "c14_h1", "text": "P3 posts big blind 100"},
+        {"observation_id": "c14_o_h1_p4_fold", "occurrence_id": "c14_occ_h1_p4_fold", "kind": "chat_line", "frame": 3, "time_ms": 300, "hand_ref": "c14_h1", "text": "P4 folds"},
+        {"observation_id": "c14_o_h1_p5_fold", "occurrence_id": "c14_occ_h1_p5_fold", "kind": "chat_line", "frame": 4, "time_ms": 400, "hand_ref": "c14_h1", "text": "P5 folds"},
+        {"observation_id": "c14_o_h1_p6_call", "occurrence_id": "c14_occ_h1_p6_call", "kind": "chat_line", "frame": 5, "time_ms": 500, "hand_ref": "c14_h1", "text": "P6 calls 100"},
+        {"observation_id": "c14_o_h1_p7_fold", "occurrence_id": "c14_occ_h1_p7_fold", "kind": "chat_line", "frame": 6, "time_ms": 600, "hand_ref": "c14_h1", "text": "P7 folds"},
+        {"observation_id": "c14_o_h1_p8_fold", "occurrence_id": "c14_occ_h1_p8_fold", "kind": "chat_line", "frame": 7, "time_ms": 700, "hand_ref": "c14_h1", "text": "P8 folds"},
+        {"observation_id": "c14_o_h1_p1_raise", "occurrence_id": "c14_occ_h1_p1_raise", "kind": "chat_line", "frame": 8, "time_ms": 800, "hand_ref": "c14_h1", "text": "P1 raises to 300"},
+        {"observation_id": "c14_o_h1_p2_fold", "occurrence_id": "c14_occ_h1_p2_fold", "kind": "chat_line", "frame": 9, "time_ms": 900, "hand_ref": "c14_h1", "text": "P2 folds"},
+        {"observation_id": "c14_o_h1_p3_call", "occurrence_id": "c14_occ_h1_p3_call", "kind": "chat_line", "frame": 10, "time_ms": 1000, "hand_ref": "c14_h1", "text": "P3 calls 200"},
+        {"observation_id": "c14_o_h1_p6_call2", "occurrence_id": "c14_occ_h1_p6_call2", "kind": "chat_line", "frame": 11, "time_ms": 1100, "hand_ref": "c14_h1", "text": "P6 calls 200"},
+        {"observation_id": "c14_o_h1_end", "occurrence_id": "c14_occ_h1_end", "kind": "hand_marker", "frame": 12, "time_ms": 1200, "hand_ref": "c14_h1", "marker": "end"},
+        {"observation_id": "c14_o_h2_start", "occurrence_id": "c14_occ_h2_start", "kind": "hand_marker", "frame": 13, "time_ms": 1300, "hand_ref": "c14_h2", "marker": "start"},
+        {"observation_id": "c14_o_h2_table", "occurrence_id": "c14_occ_h2_table", "kind": "table_state", "frame": 13, "time_ms": 1310, "hand_ref": "c14_h2", "seat_map": {"1": "P1", "2": "P2", "3": "P3", "4": "P4", "5": "P5", "6": "P6", "7": "P7", "8": "P8"}, "button_seat": 2},
+        {"observation_id": "c14_o_h2_sb", "occurrence_id": "c14_occ_h2_sb", "kind": "chat_line", "frame": 14, "time_ms": 1400, "hand_ref": "c14_h2", "text": "P3 posts small blind 50"},
+        {"observation_id": "c14_o_h2_bb", "occurrence_id": "c14_occ_h2_bb", "kind": "chat_line", "frame": 15, "time_ms": 1500, "hand_ref": "c14_h2", "text": "P4 posts big blind 100"},
+        {"observation_id": "c14_o_h2_p5_fold", "occurrence_id": "c14_occ_h2_p5_fold", "kind": "chat_line", "frame": 16, "time_ms": 1600, "hand_ref": "c14_h2", "text": "P5 folds"},
+        {"observation_id": "c14_o_h2_end", "occurrence_id": "c14_occ_h2_end", "kind": "hand_marker", "frame": 17, "time_ms": 1700, "hand_ref": "c14_h2", "marker": "end"}
+      ],
+      "expected_events": [
+        {"event_id": "c14_e_h1_sb", "hand_ref": "c14_h1", "event_type": "posts_small_blind", "role": "forced_bet", "truth_status": "observed", "occurrence_id": "c14_occ_h1_sb", "actor": "P2", "amount": 50, "evidence": ["c14_o_h1_sb"], "field_truth": {"event_type": "observed", "actor": "observed", "amount": "observed"}},
+        {"event_id": "c14_e_h1_bb", "hand_ref": "c14_h1", "event_type": "posts_big_blind", "role": "forced_bet", "truth_status": "observed", "occurrence_id": "c14_occ_h1_bb", "actor": "P3", "amount": 100, "evidence": ["c14_o_h1_bb"], "field_truth": {"event_type": "observed", "actor": "observed", "amount": "observed"}},
+        {"event_id": "c14_e_h1_p4_fold", "hand_ref": "c14_h1", "event_type": "folds", "role": "action", "truth_status": "observed", "occurrence_id": "c14_occ_h1_p4_fold", "actor": "P4", "evidence": ["c14_o_h1_p4_fold"], "field_truth": {"event_type": "observed", "actor": "observed"}},
+        {"event_id": "c14_e_h1_p5_fold", "hand_ref": "c14_h1", "event_type": "folds", "role": "action", "truth_status": "observed", "occurrence_id": "c14_occ_h1_p5_fold", "actor": "P5", "evidence": ["c14_o_h1_p5_fold"], "field_truth": {"event_type": "observed", "actor": "observed"}},
+        {"event_id": "c14_e_h1_p6_call", "hand_ref": "c14_h1", "event_type": "calls", "role": "action", "truth_status": "observed", "occurrence_id": "c14_occ_h1_p6_call", "actor": "P6", "amount": 100, "evidence": ["c14_o_h1_p6_call"], "field_truth": {"event_type": "observed", "actor": "observed", "amount": "observed"}},
+        {"event_id": "c14_e_h1_p7_fold", "hand_ref": "c14_h1", "event_type": "folds", "role": "action", "truth_status": "observed", "occurrence_id": "c14_occ_h1_p7_fold", "actor": "P7", "evidence": ["c14_o_h1_p7_fold"], "field_truth": {"event_type": "observed", "actor": "observed"}},
+        {"event_id": "c14_e_h1_p8_fold", "hand_ref": "c14_h1", "event_type": "folds", "role": "action", "truth_status": "observed", "occurrence_id": "c14_occ_h1_p8_fold", "actor": "P8", "evidence": ["c14_o_h1_p8_fold"], "field_truth": {"event_type": "observed", "actor": "observed"}},
+        {"event_id": "c14_e_h1_p1_raise", "hand_ref": "c14_h1", "event_type": "raises_to", "role": "action", "truth_status": "observed", "occurrence_id": "c14_occ_h1_p1_raise", "actor": "P1", "amount": 300, "evidence": ["c14_o_h1_p1_raise"], "field_truth": {"event_type": "observed", "actor": "observed", "amount": "observed"}},
+        {"event_id": "c14_e_h1_p2_fold", "hand_ref": "c14_h1", "event_type": "folds", "role": "action", "truth_status": "observed", "occurrence_id": "c14_occ_h1_p2_fold", "actor": "P2", "evidence": ["c14_o_h1_p2_fold"], "field_truth": {"event_type": "observed", "actor": "observed"}},
+        {"event_id": "c14_e_h1_p3_call", "hand_ref": "c14_h1", "event_type": "calls", "role": "action", "truth_status": "observed", "occurrence_id": "c14_occ_h1_p3_call", "actor": "P3", "amount": 200, "evidence": ["c14_o_h1_p3_call"], "field_truth": {"event_type": "observed", "actor": "observed", "amount": "observed"}},
+        {"event_id": "c14_e_h1_p6_call2", "hand_ref": "c14_h1", "event_type": "calls", "role": "action", "truth_status": "observed", "occurrence_id": "c14_occ_h1_p6_call2", "actor": "P6", "amount": 200, "evidence": ["c14_o_h1_p6_call2"], "field_truth": {"event_type": "observed", "actor": "observed", "amount": "observed"}},
+        {"event_id": "c14_e_h2_sb", "hand_ref": "c14_h2", "event_type": "posts_small_blind", "role": "forced_bet", "truth_status": "observed", "occurrence_id": "c14_occ_h2_sb", "actor": "P3", "amount": 50, "evidence": ["c14_o_h2_sb"], "field_truth": {"event_type": "observed", "actor": "observed", "amount": "observed"}},
+        {"event_id": "c14_e_h2_bb", "hand_ref": "c14_h2", "event_type": "posts_big_blind", "role": "forced_bet", "truth_status": "observed", "occurrence_id": "c14_occ_h2_bb", "actor": "P4", "amount": 100, "evidence": ["c14_o_h2_bb"], "field_truth": {"event_type": "observed", "actor": "observed", "amount": "observed"}},
+        {"event_id": "c14_e_h2_p5_fold", "hand_ref": "c14_h2", "event_type": "folds", "role": "action", "truth_status": "observed", "occurrence_id": "c14_occ_h2_p5_fold", "actor": "P5", "evidence": ["c14_o_h2_p5_fold"], "field_truth": {"event_type": "observed", "actor": "observed"}}
+      ],
+      "expected_hands": [
+        {"hand_ref": "c14_h1", "sequence_no": 1, "status": "complete", "boundary": "confirmed", "participants": ["P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8"], "seat_map": {"1": "P1", "2": "P2", "3": "P3", "4": "P4", "5": "P5", "6": "P6", "7": "P7", "8": "P8"}, "button_seat": 1, "event_ids": ["c14_e_h1_sb", "c14_e_h1_bb", "c14_e_h1_p4_fold", "c14_e_h1_p5_fold", "c14_e_h1_p6_call", "c14_e_h1_p7_fold", "c14_e_h1_p8_fold", "c14_e_h1_p1_raise", "c14_e_h1_p2_fold", "c14_e_h1_p3_call", "c14_e_h1_p6_call2"], "board": [], "shown_cards": [], "winner_event_ids": [], "ambiguities": [], "actor_order": ["c14_e_h1_p4_fold", "c14_e_h1_p5_fold", "c14_e_h1_p6_call", "c14_e_h1_p7_fold", "c14_e_h1_p8_fold", "c14_e_h1_p1_raise", "c14_e_h1_p2_fold", "c14_e_h1_p3_call", "c14_e_h1_p6_call2"]},
+        {"hand_ref": "c14_h2", "sequence_no": 2, "status": "complete", "boundary": "confirmed", "participants": ["P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8"], "seat_map": {"1": "P1", "2": "P2", "3": "P3", "4": "P4", "5": "P5", "6": "P6", "7": "P7", "8": "P8"}, "button_seat": 2, "event_ids": ["c14_e_h2_sb", "c14_e_h2_bb", "c14_e_h2_p5_fold"], "board": [], "shown_cards": [], "winner_event_ids": [], "ambiguities": [], "actor_order": ["c14_e_h2_p5_fold"]}
+      ],
+      "assertions": ["eight_max_seat_order", "distinct_occurrences_across_hands"]
+    },
+    {
+      "case_id": "case_15_stale_previous_hand_lines_after_new_hand",
+      "description": "Stale prior-hand lines after a new-hand marker retain their old occurrence while real new-hand lines remain distinct.",
+      "source": [
+        {"observation_id": "c15_o_h1_start", "occurrence_id": "c15_occ_h1_start", "kind": "hand_marker", "frame": 0, "time_ms": 0, "hand_ref": "c15_h1", "marker": "start"},
+        {"observation_id": "c15_o_h1_sb", "occurrence_id": "c15_occ_h1_sb", "kind": "chat_line", "frame": 1, "time_ms": 100, "hand_ref": "c15_h1", "text": "Alice posts small blind 50"},
+        {"observation_id": "c15_o_h1_bb", "occurrence_id": "c15_occ_h1_bb", "kind": "chat_line", "frame": 2, "time_ms": 200, "hand_ref": "c15_h1", "text": "Bob posts big blind 100"},
+        {"observation_id": "c15_o_h1_fold", "occurrence_id": "c15_occ_h1_fold", "kind": "chat_line", "frame": 3, "time_ms": 300, "hand_ref": "c15_h1", "text": "Alice folds"},
+        {"observation_id": "c15_o_h2_start", "occurrence_id": "c15_occ_h2_start", "kind": "hand_marker", "frame": 4, "time_ms": 400, "hand_ref": "c15_h2", "marker": "start"},
+        {"observation_id": "c15_o_h1_fold_stale", "occurrence_id": "c15_occ_h1_fold", "kind": "chat_line", "frame": 5, "time_ms": 500, "hand_ref": "c15_h1", "text": "Alice folds", "visibility": "stale_after_new_hand"},
+        {"observation_id": "c15_o_h2_sb", "occurrence_id": "c15_occ_h2_sb", "kind": "chat_line", "frame": 6, "time_ms": 600, "hand_ref": "c15_h2", "text": "Alice posts small blind 50"},
+        {"observation_id": "c15_o_h2_bb", "occurrence_id": "c15_occ_h2_bb", "kind": "chat_line", "frame": 7, "time_ms": 700, "hand_ref": "c15_h2", "text": "Bob posts big blind 100"},
+        {"observation_id": "c15_o_h2_fold", "occurrence_id": "c15_occ_h2_fold", "kind": "chat_line", "frame": 8, "time_ms": 800, "hand_ref": "c15_h2", "text": "Alice folds"},
+        {"observation_id": "c15_o_h2_end", "occurrence_id": "c15_occ_h2_end", "kind": "hand_marker", "frame": 9, "time_ms": 900, "hand_ref": "c15_h2", "marker": "end"}
+      ],
+      "expected_events": [
+        {"event_id": "c15_e_h1_sb", "hand_ref": "c15_h1", "event_type": "posts_small_blind", "role": "forced_bet", "truth_status": "observed", "occurrence_id": "c15_occ_h1_sb", "actor": "Alice", "amount": 50, "evidence": ["c15_o_h1_sb"], "field_truth": {"event_type": "observed", "actor": "observed", "amount": "observed"}},
+        {"event_id": "c15_e_h1_bb", "hand_ref": "c15_h1", "event_type": "posts_big_blind", "role": "forced_bet", "truth_status": "observed", "occurrence_id": "c15_occ_h1_bb", "actor": "Bob", "amount": 100, "evidence": ["c15_o_h1_bb"], "field_truth": {"event_type": "observed", "actor": "observed", "amount": "observed"}},
+        {"event_id": "c15_e_h1_fold", "hand_ref": "c15_h1", "event_type": "folds", "role": "action", "truth_status": "observed", "occurrence_id": "c15_occ_h1_fold", "actor": "Alice", "evidence": ["c15_o_h1_fold", "c15_o_h1_fold_stale"], "field_truth": {"event_type": "observed", "actor": "observed"}},
+        {"event_id": "c15_e_h2_sb", "hand_ref": "c15_h2", "event_type": "posts_small_blind", "role": "forced_bet", "truth_status": "observed", "occurrence_id": "c15_occ_h2_sb", "actor": "Alice", "amount": 50, "evidence": ["c15_o_h2_sb"], "field_truth": {"event_type": "observed", "actor": "observed", "amount": "observed"}},
+        {"event_id": "c15_e_h2_bb", "hand_ref": "c15_h2", "event_type": "posts_big_blind", "role": "forced_bet", "truth_status": "observed", "occurrence_id": "c15_occ_h2_bb", "actor": "Bob", "amount": 100, "evidence": ["c15_o_h2_bb"], "field_truth": {"event_type": "observed", "actor": "observed", "amount": "observed"}},
+        {"event_id": "c15_e_h2_fold", "hand_ref": "c15_h2", "event_type": "folds", "role": "action", "truth_status": "observed", "occurrence_id": "c15_occ_h2_fold", "actor": "Alice", "evidence": ["c15_o_h2_fold"], "field_truth": {"event_type": "observed", "actor": "observed"}}
+      ],
+      "expected_hands": [
+        {"hand_ref": "c15_h1", "sequence_no": 1, "status": "complete", "boundary": "confirmed", "participants": ["Alice", "Bob"], "seat_map": {"1": "Alice", "2": "Bob"}, "event_ids": ["c15_e_h1_sb", "c15_e_h1_bb", "c15_e_h1_fold"], "board": [], "shown_cards": [], "winner_event_ids": [], "ambiguities": [], "actor_order": ["c15_e_h1_sb", "c15_e_h1_bb", "c15_e_h1_fold"]},
+        {"hand_ref": "c15_h2", "sequence_no": 2, "status": "complete", "boundary": "confirmed", "participants": ["Alice", "Bob"], "seat_map": {"1": "Alice", "2": "Bob"}, "event_ids": ["c15_e_h2_sb", "c15_e_h2_bb", "c15_e_h2_fold"], "board": [], "shown_cards": [], "winner_event_ids": [], "ambiguities": [], "actor_order": ["c15_e_h2_sb", "c15_e_h2_bb", "c15_e_h2_fold"]}
+      ],
+      "assertions": ["stale_observations_keep_original_hand", "distinct_occurrences_across_hands", "identical_text_across_hands_allowed"]
+    }
+  ]
+}
