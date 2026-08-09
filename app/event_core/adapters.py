@@ -7,6 +7,12 @@ from typing import Any
 from app.models.frame_record import FrameResult
 
 from .identity import FrameIdentity
+from .message import (
+    MessageObservation,
+    MessagePosition,
+    create_message_observation,
+    normalize_message_text,
+)
 from .observation import (
     DiagnosticEntry,
     Observation,
@@ -152,14 +158,7 @@ def adapt_frame_identity_chat(
     scalar contract without truncation, so this bridge rejects it explicitly.
     """
 
-    video_time_ms: int | None = None
-    if frame_identity.video_time_ms is not None:
-        integral = frame_identity.video_time_ms.to_integral_value()
-        if frame_identity.video_time_ms != integral:
-            raise ValueError(
-                "Observation v1 cannot represent fractional video_time_ms without precision loss"
-            )
-        video_time_ms = int(integral)
+    video_time_ms = _observation_video_time_ms(frame_identity)
 
     return adapt_frame_result_chat(
         frame_result,
@@ -170,3 +169,124 @@ def adapt_frame_identity_chat(
         table_id=frame_identity.table_id,
         normalizer_version=normalizer_version,
     )
+
+
+def _observation_video_time_ms(frame_identity: FrameIdentity) -> int | None:
+    video_time_ms: int | None = None
+    if frame_identity.video_time_ms is not None:
+        integral = frame_identity.video_time_ms.to_integral_value()
+        if frame_identity.video_time_ms != integral:
+            raise ValueError(
+                "Observation v1 cannot represent fractional video_time_ms without precision loss"
+            )
+        video_time_ms = int(integral)
+    return video_time_ms
+
+
+def adapt_frame_reconstructed_messages(
+    frame_result: FrameResult,
+    *,
+    frame_identity: FrameIdentity,
+    source: ObservationSource,
+    normalizer_version: str = "message-whitespace.v1",
+) -> tuple[MessageObservation, ...]:
+    """Bridge current reconstructed chat messages into message observations.
+
+    Legacy reconstruction exposes snapshot order but loses the mapping from each
+    reconstructed message back to block coordinates, y, and stable lineage.
+    Real continuation parts are preserved when reconstruction debug retained a
+    faithful stitch; otherwise only the already-stitched raw text is available.
+    The adapter does not fabricate missing provenance, and cached snapshots are
+    not emitted as fresh visual reads.
+    """
+
+    table_context = frame_result.table_context
+    if table_context.chat_snapshot_reused:
+        return ()
+    reconstructed = tuple(
+        str(message).strip()
+        for message in table_context.chat_reconstruction_lines
+        if str(message).strip()
+    )
+    if not reconstructed:
+        return ()
+
+    parser_meta = frame_result.parser_meta
+    debug = dict(parser_meta.chat_roi_debug or {})
+    reconstruction_debug = dict(parser_meta.chat_reconstruction_debug or {})
+    roi_id = str(debug.get("zone_name") or "").strip() or None
+    roi_profile_version = str(parser_meta.roi_template_id or "").strip() or None
+    reconstruction_mode = (
+        str(table_context.chat_reconstruction_scan_mode or "").strip() or None
+    )
+    video_time_ms = _observation_video_time_ms(frame_identity)
+    out: list[MessageObservation] = []
+
+    for message_index, raw_text in enumerate(reconstructed):
+        normalized_text = normalize_message_text(raw_text)
+        observation = Observation(
+            source_id=frame_identity.source_id,
+            table_id=frame_identity.table_id,
+            frame_index=frame_identity.absolute_frame_index,
+            video_time_ms=video_time_ms,
+            roi_id=roi_id,
+            roi_coordinates=_chat_roi_coordinates(frame_result),
+            roi_profile_version=roi_profile_version,
+            source=source,
+            kind="text",
+            raw_value=raw_text,
+            normalized_value=normalized_text,
+            confidence=None,
+            crop_ref=None,
+            crop_hash=None,
+            extractor_version=parser_meta.parser_version,
+            normalizer_version=normalizer_version,
+            semantic_hint="dealer_chat_message",
+            diagnostics=_frame_diagnostics(frame_result),
+        )
+        out.append(
+            create_message_observation(
+                observation,
+                raw_text_lines=_reconstruction_raw_text_lines(
+                    reconstruction_debug,
+                    message_index=message_index,
+                    reconstructed_message=raw_text,
+                ),
+                normalized_text=normalized_text,
+                position=MessagePosition(message_index=message_index),
+                reconstruction_mode=reconstruction_mode,
+            )
+        )
+    return tuple(out)
+
+
+def _reconstruction_raw_text_lines(
+    reconstruction_debug: dict[str, Any],
+    *,
+    message_index: int,
+    reconstructed_message: str,
+) -> tuple[str, ...]:
+    """Recover real continuation parts when legacy debug retained the stitch."""
+
+    stitches = [
+        dict(row)
+        for row in list(reconstruction_debug.get("continuation_stitches") or [])
+        if isinstance(row, dict)
+        and row.get("attached_to_message_index") == message_index
+    ]
+    if not stitches:
+        return (reconstructed_message,)
+    first_line = str(stitches[0].get("attached_to_message_before") or "").strip()
+    continuation_lines = [
+        str(row.get("chunk_text") or "").strip()
+        for row in stitches
+        if str(row.get("chunk_text") or "").strip()
+    ]
+    candidate = tuple(line for line in (first_line, *continuation_lines) if line)
+    if not candidate:
+        return (reconstructed_message,)
+    if normalize_message_text(" ".join(candidate)) != normalize_message_text(
+        reconstructed_message
+    ):
+        return (reconstructed_message,)
+    return candidate
