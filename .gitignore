@@ -11,7 +11,7 @@ samples/videos/*
 samples/frames/*
 !samples/frames/.gitkeep
  
-debug/ 
+/debug/
 data/ 
 dataset/ 
 samples/videos/ 
