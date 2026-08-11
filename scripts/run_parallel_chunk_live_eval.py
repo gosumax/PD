@@ -449,6 +449,8 @@ def probe_video(video_path: Path) -> Dict[str, Any]:
         raise RuntimeError(f"Cannot open video: {video_path}")
     fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
     total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+    width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+    height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
     cap.release()
     if fps <= 0.0:
         fps = 25.0
@@ -458,6 +460,8 @@ def probe_video(video_path: Path) -> Dict[str, Any]:
         "fps": float(fps),
         "total_frames": int(total_frames),
         "duration_sec": float(duration_sec),
+        "width": int(width),
+        "height": int(height),
     }
 
 

@@ -491,5 +491,10 @@ def test_shadow_pipeline_hook_keeps_production_result_identical() -> None:
     assert shadow_payload == control_payload
     assert shadow.shadow_hand_epoch_debug is not None
     assert shadow.shadow_hand_epoch_debug["status"] == "ok"
+    assert shadow.shadow_hand_epoch_debug["message_observations_in_call"] == 2
     assert shadow.shadow_hand_epoch_debug["occurrences_in_call"] == 2
+    assert [
+        row["first_absolute_frame_index"]
+        for row in shadow.shadow_hand_epoch_debug["occurrence_diagnostics"]
+    ] == [0, 1]
     assert "epochs" not in shadow_result.model_dump()

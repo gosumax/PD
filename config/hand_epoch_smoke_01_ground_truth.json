@@ -1,0 +1,18 @@
+{
+  "scored_start": "00:10",
+  "confirmed_starts": [
+    "00:10",
+    "00:40",
+    "01:01",
+    "01:46",
+    "02:03",
+    "02:39",
+    "03:23",
+    "04:00",
+    "05:40"
+  ],
+  "notes": [
+    "Ignore pre-roll before 00:10 for scoring.",
+    "The recording tail contains incomplete hand context; 06:32 is a test-range boundary, not a confirmed hand start."
+  ]
+}

@@ -203,7 +203,30 @@ class HandPipeline:
             {
                 "enabled": True,
                 "status": "ok",
+                "message_observations_in_call": len(message_observations),
                 "occurrences_in_call": len(occurrences),
+                "occurrence_diagnostics": [
+                    {
+                        "occurrence_id": evidence.occurrence.message_occurrence_id,
+                        "event_type": evidence.event_type,
+                        "actor": evidence.actor,
+                        "confidence": evidence.confidence.value,
+                        "status": evidence.occurrence.status.value,
+                        "replay_candidate_of": evidence.occurrence.replay_candidate_of,
+                        "first_absolute_frame_index": (
+                            evidence.occurrence.first_absolute_frame_index
+                        ),
+                        "last_absolute_frame_index": (
+                            evidence.occurrence.last_absolute_frame_index
+                        ),
+                        "normalized_text": evidence.occurrence.normalized_text,
+                        "observation_refs": list(evidence.occurrence.observation_refs),
+                        "source_observation_refs": list(
+                            evidence.occurrence.source_observation_refs
+                        ),
+                    }
+                    for evidence in semantic_evidence
+                ],
             }
         )
         self.shadow_hand_epoch_debug = payload
