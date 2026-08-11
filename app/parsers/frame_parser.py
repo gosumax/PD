@@ -3249,6 +3249,9 @@ class FrameParser:
             "scan_stopped_on_block": None,
             "new_messages_count": 0,
             "reconstructed_messages_count": 0,
+            "reconstructed_message_evidence": [],
+            "ordered_source_lines": [],
+            "visibility_gaps": [],
             "scanned_block_line_counts": {},
             "scanned_block_raw_text": {},
             "scanned_block_raw_lines": {},
@@ -3330,6 +3333,9 @@ class FrameParser:
                     "scanned_block_raw_text": dict(scanned_block_raw_text),
                     "scanned_block_raw_lines": dict(scanned_block_raw_lines),
                     "reconstructed_messages": list(reconstructed_messages_stream),
+                    "reconstructed_message_evidence": list(
+                        reconstruction.get("reconstructed_message_evidence") or []
+                    ),
                     "new_messages": list(reconstruction_new_messages),
                     "dropped_as_seen_messages": list(reconstruction.get("dropped_as_seen_messages") or []),
                     "continuation_stitches": list(reconstruction.get("continuation_stitches") or []),
@@ -3337,6 +3343,8 @@ class FrameParser:
                     "scan_trace": list(reconstruction.get("scan_trace") or []),
                     "ordered_block_lines": list(reconstruction.get("ordered_block_lines") or []),
                     "ordered_visual_lines": list(reconstruction.get("ordered_visual_lines") or []),
+                    "ordered_source_lines": list(reconstruction.get("ordered_source_lines") or []),
+                    "visibility_gaps": list(reconstruction.get("visibility_gaps") or []),
                 }
             )
             result.parser_meta.chat_reconstruction_debug = dict(chat_reconstruction_debug)

@@ -7,6 +7,8 @@ from typing import Any
 from app.event_core import (
     MessageObservation,
     MessageOccurrenceBuilder,
+    MessageVisibilityEvidence,
+    MessageVisibilityState,
     Observation,
     ObservationSource,
     SourceIdentity,
@@ -63,6 +65,13 @@ def build_golden_message_stream(
                     observation,
                     normalized_text=normalized_text,
                     reconstruction_mode="golden-sequence-v1",
+                    visibility=MessageVisibilityEvidence(
+                        state=MessageVisibilityState.OBSERVED,
+                        observed_in_current_frame=True,
+                        possible_viewport_change=(
+                            True if visibility_break_before_next_message else None
+                        ),
+                    ),
                     visibility_break_before=visibility_break_before_next_message,
                 ),
             )

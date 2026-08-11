@@ -6,7 +6,11 @@ from collections import defaultdict
 
 import pytest
 
-from app.event_core import MessageOccurrence, OccurrenceStatus
+from app.event_core import (
+    MessageOccurrence,
+    MessageVisibilityState,
+    OccurrenceStatus,
+)
 from golden_message_bridge import (
     build_golden_message_occurrences,
     build_golden_message_stream,
@@ -59,12 +63,18 @@ def test_case_01_identical_actions_in_later_series_are_distinct_occurrences() ->
 
 
 def test_case_03_persistent_line_keeps_all_three_observations() -> None:
-    _, occurrences = build_golden_message_occurrences(
+    rows, occurrences = build_golden_message_occurrences(
         CASES["case_03_chat_message_persists_across_frames"]
     )
     assert len(occurrences) == 1
     assert len(occurrences[0].observation_refs) == 3
     assert occurrences[0].status is OccurrenceStatus.CONTINUED
+    assert all(
+        message.visibility is not None
+        and message.visibility.state is MessageVisibilityState.OBSERVED
+        and message.reconstruction_lineage is None
+        for _, message in rows
+    )
 
 
 def test_case_04_scroll_reappearance_is_preserved_as_replay_candidate() -> None:
@@ -75,6 +85,10 @@ def test_case_04_scroll_reappearance_is_preserved_as_replay_candidate() -> None:
     assert len(occurrences) == 2
     assert occurrences[1].status is OccurrenceStatus.REPLAY_CANDIDATE
     assert occurrences[1].replay_candidate_of == occurrences[0].message_occurrence_id
+    replay_observation = rows[1][1]
+    assert replay_observation.visibility is not None
+    assert replay_observation.visibility.possible_viewport_change is True
+    assert replay_observation.reconstruction_lineage is None
     assert {
         ref
         for occurrence in occurrences

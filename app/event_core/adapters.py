@@ -10,6 +10,9 @@ from .identity import FrameIdentity
 from .message import (
     MessageObservation,
     MessagePosition,
+    MessageReconstructionLineage,
+    MessageVisibilityEvidence,
+    MessageVisibilityState,
     create_message_observation,
     normalize_message_text,
 )
@@ -192,10 +195,10 @@ def adapt_frame_reconstructed_messages(
 ) -> tuple[MessageObservation, ...]:
     """Bridge current reconstructed chat messages into message observations.
 
-    Legacy reconstruction exposes snapshot order but loses the mapping from each
-    reconstructed message back to block coordinates, y, and stable lineage.
-    Real continuation parts are preserved when reconstruction debug retained a
-    faithful stitch; otherwise only the already-stitched raw text is available.
+    Enriched reconstruction debug provides the exact message-to-lines mapping,
+    block bounds, and evidence-only visibility state.  Older debug payloads are
+    still accepted: real continuation parts are recovered only when a faithful
+    stitch exists, while unavailable lineage and visibility remain explicit.
     The adapter does not fabricate missing provenance, and cached snapshots are
     not emitted as fresh visual reads.
     """
@@ -224,6 +227,13 @@ def adapt_frame_reconstructed_messages(
 
     for message_index, raw_text in enumerate(reconstructed):
         normalized_text = normalize_message_text(raw_text)
+        lineage, visibility, visibility_break_before = _reconstruction_evidence(
+            reconstruction_debug,
+            message_index=message_index,
+            reconstructed_message=raw_text,
+            source_id=frame_identity.source_id,
+            table_id=frame_identity.table_id,
+        )
         observation = Observation(
             source_id=frame_identity.source_id,
             table_id=frame_identity.table_id,
@@ -247,17 +257,77 @@ def adapt_frame_reconstructed_messages(
         out.append(
             create_message_observation(
                 observation,
-                raw_text_lines=_reconstruction_raw_text_lines(
-                    reconstruction_debug,
-                    message_index=message_index,
-                    reconstructed_message=raw_text,
+                raw_text_lines=(
+                    lineage.reconstruction_text_parts
+                    if lineage is not None
+                    else _reconstruction_raw_text_lines(
+                        reconstruction_debug,
+                        message_index=message_index,
+                        reconstructed_message=raw_text,
+                    )
                 ),
                 normalized_text=normalized_text,
                 position=MessagePosition(message_index=message_index),
                 reconstruction_mode=reconstruction_mode,
+                reconstruction_lineage=lineage,
+                visibility=visibility,
+                visibility_break_before=visibility_break_before,
             )
         )
     return tuple(out)
+
+
+def _reconstruction_evidence(
+    reconstruction_debug: dict[str, Any],
+    *,
+    message_index: int,
+    reconstructed_message: str,
+    source_id: str,
+    table_id: str | None,
+) -> tuple[
+    MessageReconstructionLineage | None,
+    MessageVisibilityEvidence,
+    bool,
+]:
+    """Validate exact upstream evidence without deriving it from stitched text."""
+
+    candidates = [
+        dict(row)
+        for row in list(reconstruction_debug.get("reconstructed_message_evidence") or [])
+        if isinstance(row, dict)
+        and row.get("message_index") == message_index
+        and normalize_message_text(str(row.get("reconstructed_text") or ""))
+        == normalize_message_text(reconstructed_message)
+    ]
+    if len(candidates) != 1:
+        return (
+            None,
+            MessageVisibilityEvidence(
+                state=MessageVisibilityState.UNKNOWN,
+                observed_in_current_frame=False,
+            ),
+            False,
+        )
+
+    candidate = candidates[0]
+    visibility_payload = candidate.pop("visibility", None)
+    visibility_break_before = bool(candidate.pop("visibility_break_before", False))
+    candidate.pop("message_index", None)
+    candidate["source_id"] = source_id
+    candidate["table_id"] = table_id
+    try:
+        lineage = MessageReconstructionLineage.model_validate(candidate)
+    except (TypeError, ValueError):
+        lineage = None
+    try:
+        visibility = MessageVisibilityEvidence.model_validate(visibility_payload)
+    except (TypeError, ValueError):
+        visibility = MessageVisibilityEvidence(
+            state=MessageVisibilityState.UNKNOWN,
+            observed_in_current_frame=False,
+        )
+        visibility_break_before = False
+    return lineage, visibility, visibility_break_before
 
 
 def _reconstruction_raw_text_lines(

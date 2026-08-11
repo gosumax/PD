@@ -120,6 +120,176 @@ class MessagePosition(BaseModel):
         return self
 
 
+class MessageLineRole(str, Enum):
+    """Structural role of one factual OCR line part in reconstruction."""
+
+    HEAD = "head"
+    CONTINUATION = "continuation"
+
+
+class MessageVisibilityState(str, Enum):
+    """Evidence-only viewport state; never a poker replay conclusion."""
+
+    OBSERVED = "observed_in_current_frame"
+    CONTINUED = "continued_visibility"
+    ABSENT = "absent_after_previous_visibility"
+    REAPPEARED = "reappeared_after_absence"
+    UNKNOWN = "unknown"
+
+
+class MessageBoundingBox(BaseModel):
+    """Known block-level visual bounds in runtime frame coordinates."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    x1: Annotated[int, Field(strict=True, ge=0)]
+    y1: Annotated[int, Field(strict=True, ge=0)]
+    x2: Annotated[int, Field(strict=True, ge=1)]
+    y2: Annotated[int, Field(strict=True, ge=1)]
+    top: Annotated[int, Field(strict=True, ge=0)]
+    bottom: Annotated[int, Field(strict=True, ge=1)]
+    center_y: Annotated[float, Field(ge=0)]
+
+    @model_validator(mode="after")
+    def _coordinates_must_be_consistent(self) -> "MessageBoundingBox":
+        if self.x2 <= self.x1 or self.y2 <= self.y1:
+            raise ValueError("message bbox must have positive width and height")
+        if self.top != self.y1 or self.bottom != self.y2:
+            raise ValueError("message bbox top/bottom must match y1/y2")
+        if self.center_y != (self.y1 + self.y2) / 2.0:
+            raise ValueError("message bbox center_y must be derived from y1/y2")
+        return self
+
+
+class MessageSourceLine(BaseModel):
+    """Reference to an actually observed ordered line and its used text part."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    source_line_index: Annotated[int, Field(strict=True, ge=0)]
+    source_frame_index: Annotated[int, Field(strict=True, ge=0)]
+    block_id: Annotated[str, Field(strict=True, min_length=1)]
+    block_order: Annotated[int, Field(strict=True, ge=0)]
+    block_line_index: Annotated[int, Field(strict=True, ge=0)]
+    chunk_index: Annotated[int, Field(strict=True, ge=0)]
+    role: MessageLineRole
+    raw_text: Annotated[str, Field(strict=True, min_length=1)]
+    raw_text_part: Annotated[str, Field(strict=True, min_length=1)]
+    normalized_line_text: Annotated[str, Field(strict=True, min_length=1)]
+    reconstruction_line_text: Annotated[str, Field(strict=True, min_length=1)]
+    text_part: Annotated[str, Field(strict=True, min_length=1)]
+    observed_in_current_frame: bool
+    block_bbox: MessageBoundingBox | None = None
+
+    @field_validator(
+        "block_id",
+        "raw_text",
+        "raw_text_part",
+        "normalized_line_text",
+        "reconstruction_line_text",
+        "text_part",
+    )
+    @classmethod
+    def _source_strings_must_not_be_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("source-line strings must not be blank")
+        return value
+
+
+class MessageReconstructionLineage(BaseModel):
+    """Serializable message-to-lines reconstruction record."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: Literal["message-reconstruction-evidence.v1"] = (
+        "message-reconstruction-evidence.v1"
+    )
+    source_id: Annotated[str, Field(strict=True, min_length=1)]
+    table_id: Annotated[str, Field(strict=True, min_length=1)] | None = None
+    operation: Annotated[str, Field(strict=True, min_length=1)]
+    source_block_refs: tuple[Annotated[str, Field(strict=True, min_length=1)], ...]
+    ordered_source_lines: tuple[MessageSourceLine, ...]
+    source_line_count: Annotated[int, Field(strict=True, ge=1)]
+    head_source_line_indices: tuple[Annotated[int, Field(strict=True, ge=0)], ...]
+    continuation_source_line_indices: tuple[
+        Annotated[int, Field(strict=True, ge=0)], ...
+    ] = ()
+    timestamp_source_line_index: Annotated[int, Field(strict=True, ge=0)] | None = None
+    raw_text_parts: tuple[Annotated[str, Field(strict=True, min_length=1)], ...]
+    reconstruction_text_parts: tuple[
+        Annotated[str, Field(strict=True, min_length=1)], ...
+    ]
+    reconstructed_text: Annotated[str, Field(strict=True, min_length=1)]
+    normalized_text: Annotated[str, Field(strict=True, min_length=1)]
+    bbox: MessageBoundingBox | None = None
+
+    @model_validator(mode="after")
+    def _lineage_must_match_its_source_lines(self) -> "MessageReconstructionLineage":
+        physical_indices = tuple(
+            dict.fromkeys(line.source_line_index for line in self.ordered_source_lines)
+        )
+        if self.source_line_count != len(physical_indices):
+            raise ValueError("source_line_count must count unique physical source lines")
+        if not self.ordered_source_lines or not self.head_source_line_indices:
+            raise ValueError("reconstruction lineage requires source and head lines")
+        known_indices = set(physical_indices)
+        if not set(self.head_source_line_indices).issubset(known_indices):
+            raise ValueError("head line indices must reference ordered source lines")
+        if not set(self.continuation_source_line_indices).issubset(known_indices):
+            raise ValueError("continuation indices must reference ordered source lines")
+        if (
+            self.timestamp_source_line_index is not None
+            and self.timestamp_source_line_index not in known_indices
+        ):
+            raise ValueError("timestamp source must reference an ordered source line")
+        actual_blocks = tuple(
+            dict.fromkeys(line.block_id for line in self.ordered_source_lines)
+        )
+        if self.source_block_refs != actual_blocks:
+            raise ValueError("source_block_refs must preserve first-seen source order")
+        if len(self.raw_text_parts) != len(self.ordered_source_lines):
+            raise ValueError("raw_text_parts must map one-to-one to used line parts")
+        if len(self.reconstruction_text_parts) != len(self.ordered_source_lines):
+            raise ValueError(
+                "reconstruction_text_parts must map one-to-one to used line parts"
+            )
+        if normalize_message_text(
+            " ".join(self.reconstruction_text_parts)
+        ) != normalize_message_text(self.reconstructed_text):
+            raise ValueError("reconstruction parts must reconstruct reconstructed_text")
+        if normalize_message_text(self.reconstructed_text) != self.normalized_text:
+            raise ValueError("normalized_text must match reconstructed_text")
+        return self
+
+
+class MessageVisibilityEvidence(BaseModel):
+    """Known frame-to-frame visual evidence for one reconstructed message."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    state: MessageVisibilityState
+    observed_in_current_frame: bool
+    previous_frame_index: Annotated[int, Field(strict=True, ge=0)] | None = None
+    last_visible_frame_index: Annotated[int, Field(strict=True, ge=0)] | None = None
+    gap_start_frame_index: Annotated[int, Field(strict=True, ge=0)] | None = None
+    possible_viewport_change: bool | None = None
+
+    @model_validator(mode="after")
+    def _state_must_match_available_evidence(self) -> "MessageVisibilityEvidence":
+        if self.state is MessageVisibilityState.UNKNOWN and self.observed_in_current_frame:
+            raise ValueError("unknown visibility cannot claim a current observation")
+        if self.state is MessageVisibilityState.ABSENT and self.observed_in_current_frame:
+            raise ValueError("absent visibility cannot claim a current observation")
+        if self.state is MessageVisibilityState.CONTINUED and self.previous_frame_index is None:
+            raise ValueError("continued visibility requires a previous frame")
+        if self.state is MessageVisibilityState.REAPPEARED:
+            if not self.observed_in_current_frame:
+                raise ValueError("reappearance requires a current observation")
+            if self.gap_start_frame_index is None or self.last_visible_frame_index is None:
+                raise ValueError("reappearance requires explicit visibility-gap evidence")
+        return self
+
+
 def build_message_observation_id(
     *,
     observation_ref: str,
@@ -173,6 +343,10 @@ class MessageObservation(BaseModel):
     position: MessagePosition | None = None
     lineage_key: Annotated[str, Field(strict=True, min_length=1)] | None = None
     reconstruction_mode: Annotated[str, Field(strict=True, min_length=1)] | None = None
+    # Additive evidence stays outside the message-observation.v1 ID payload so
+    # enrichment cannot silently migrate already-issued deterministic IDs.
+    reconstruction_lineage: MessageReconstructionLineage | None = None
+    visibility: MessageVisibilityEvidence | None = None
     visibility_break_before: bool = False
 
     @field_validator(
@@ -302,6 +476,8 @@ def create_message_observation(
     position: MessagePosition | None = None,
     lineage_key: str | None = None,
     reconstruction_mode: str | None = None,
+    reconstruction_lineage: MessageReconstructionLineage | None = None,
+    visibility: MessageVisibilityEvidence | None = None,
     visibility_break_before: bool = False,
 ) -> MessageObservation:
     """Create message-level structural evidence from an immutable Observation."""
@@ -311,6 +487,8 @@ def create_message_observation(
         "position": position,
         "lineage_key": lineage_key,
         "reconstruction_mode": reconstruction_mode,
+        "reconstruction_lineage": reconstruction_lineage,
+        "visibility": visibility,
         "visibility_break_before": visibility_break_before,
     }
     if raw_text_lines is not None:
@@ -636,6 +814,20 @@ class MessageOccurrenceBuilder:
         previous: MessageObservation,
         current: MessageObservation,
     ) -> bool:
+        previous_lineage = previous.reconstruction_lineage
+        current_lineage = current.reconstruction_lineage
+        if previous_lineage is not None and current_lineage is not None:
+            previous_anchor = tuple(
+                (line.block_id, line.block_line_index, line.chunk_index)
+                for line in previous_lineage.ordered_source_lines
+            )
+            current_anchor = tuple(
+                (line.block_id, line.block_line_index, line.chunk_index)
+                for line in current_lineage.ordered_source_lines
+            )
+            if previous_anchor != current_anchor:
+                return False
+
         left = previous.position
         right = current.position
         if left is None or right is None:
@@ -752,7 +944,13 @@ __all__ = [
     "MessageObservation",
     "MessageOccurrence",
     "MessageOccurrenceBuilder",
+    "MessageBoundingBox",
+    "MessageLineRole",
     "MessagePosition",
+    "MessageReconstructionLineage",
+    "MessageSourceLine",
+    "MessageVisibilityEvidence",
+    "MessageVisibilityState",
     "OccurrenceStatus",
     "build_message_observation_id",
     "build_message_occurrence_id",
