@@ -11,9 +11,11 @@ This module provides:
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import time
 import unicodedata
+from collections import OrderedDict
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from typing import Any, Dict, Iterable, List, Optional, Tuple
@@ -106,7 +108,29 @@ class PatternSpec:
 class ChatParser:
     """Template-based parser for PokerDom chat snapshots."""
 
+    # Token mapping is pure for the immutable vocabulary initialized below.
+    # Sharing the exact raw-token result also covers short-lived shadow parsers.
+    _token_similarity_cache: OrderedDict[str, Optional[str]] = OrderedDict()
+    _token_similarity_profile_calls = 0
+    _token_similarity_profile_hits = 0
+    _token_similarity_profile_misses = 0
+    _token_similarity_profile_total_ms = 0.0
+    _token_similarity_profile_seen: set[str] = set()
+
     def __init__(self) -> None:
+        self.enable_token_similarity_cache = os.getenv("ENABLE_TOKEN_SIMILARITY_CACHE", "1").strip().lower() in {
+            "1", "true", "yes", "on"
+        }
+        self.enable_chat_performance_profile = os.getenv("ENABLE_CHAT_PERF_PROFILE", "0").strip().lower() in {
+            "1", "true", "yes", "on"
+        }
+        try:
+            self.token_similarity_cache_max_entries = max(
+                1,
+                int(os.getenv("TOKEN_SIMILARITY_CACHE_MAX_ENTRIES", "8192")),
+            )
+        except ValueError:
+            self.token_similarity_cache_max_entries = 8192
         self.current_street: str = "preflop"
         self.current_hand_id: Optional[str] = None
         self._line_seen_counts: Dict[str, int] = {}
@@ -2790,6 +2814,30 @@ class ChatParser:
         return out
 
     def _map_token_by_similarity(self, token: str) -> Optional[str]:
+        started = time.perf_counter() if self.enable_chat_performance_profile else 0.0
+        cache_key = str(token or "")
+        cache = type(self)._token_similarity_cache
+        cache_hit = bool(self.enable_token_similarity_cache and cache_key in cache)
+        if cache_hit:
+            result = cache[cache_key]
+            cache.move_to_end(cache_key)
+        else:
+            result = self._map_token_by_similarity_uncached(token)
+            if self.enable_token_similarity_cache:
+                cache[cache_key] = result
+                cache.move_to_end(cache_key)
+                while len(cache) > self.token_similarity_cache_max_entries:
+                    cache.popitem(last=False)
+        if self.enable_chat_performance_profile:
+            cls = type(self)
+            cls._token_similarity_profile_calls += 1
+            cls._token_similarity_profile_hits += int(cache_hit)
+            cls._token_similarity_profile_misses += int(not cache_hit)
+            cls._token_similarity_profile_total_ms += (time.perf_counter() - started) * 1000.0
+            cls._token_similarity_profile_seen.add(cache_key)
+        return result
+
+    def _map_token_by_similarity_uncached(self, token: str) -> Optional[str]:
         core = re.sub(r"^[^A-Za-zА-Яа-я0-9]+|[^A-Za-zА-Яа-я0-9]+$", "", str(token or ""))
         if not core:
             return None
@@ -2819,6 +2867,35 @@ class ChatParser:
         if best_word and best_score >= threshold:
             return best_word
         return None
+
+    @classmethod
+    def get_token_similarity_performance_stats(cls) -> Dict[str, Any]:
+        calls = int(cls._token_similarity_profile_calls)
+        hits = int(cls._token_similarity_profile_hits)
+        return {
+            "calls": calls,
+            "cache_enabled": bool(
+                os.getenv("ENABLE_TOKEN_SIMILARITY_CACHE", "1").strip().lower()
+                in {"1", "true", "yes", "on"}
+            ),
+            "cache_entries": len(cls._token_similarity_cache),
+            "cache_hits": hits,
+            "cache_misses": int(cls._token_similarity_profile_misses),
+            "cache_hit_ratio": round(hits / calls, 6) if calls else 0.0,
+            "unique_raw_tokens": len(cls._token_similarity_profile_seen),
+            "repeated_raw_token_calls": max(0, calls - len(cls._token_similarity_profile_seen)),
+            "total_ms": round(float(cls._token_similarity_profile_total_ms), 3),
+            "mean_ms": round(float(cls._token_similarity_profile_total_ms) / calls, 6) if calls else 0.0,
+        }
+
+    @classmethod
+    def reset_token_similarity_performance_stats(cls) -> None:
+        cls._token_similarity_cache.clear()
+        cls._token_similarity_profile_calls = 0
+        cls._token_similarity_profile_hits = 0
+        cls._token_similarity_profile_misses = 0
+        cls._token_similarity_profile_total_ms = 0.0
+        cls._token_similarity_profile_seen.clear()
 
     def _normalize_token_similarity_key(self, token: str) -> str:
         out = str(token or "").lower().replace("ё", "е")

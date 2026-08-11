@@ -34,11 +34,44 @@ DEFAULT_STEP_SEC = 0.5
 DEFAULT_TOLERANCE_SEC = 1.0
 DEFAULT_SOURCE_KEY = "pokerdom:hand-epoch-smoke:smoke-01"
 DEFAULT_LAYOUT_PROFILE = "pokerdom-8max-1920x1080:manual-roi-v1"
+NON_SEMANTIC_RESULT_KEYS = frozenset({"parsed_at", "parse_duration_ms", "runtime_timing"})
 
 
 def _json_dump(path: Path, payload: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def semantic_result_projection(value: Any) -> Any:
+    """Remove runtime-only fields before deterministic equivalence hashing."""
+
+    if isinstance(value, Mapping):
+        projected: dict[str, Any] = {}
+        for key, item in value.items():
+            key_text = str(key)
+            if key_text in NON_SEMANTIC_RESULT_KEYS:
+                continue
+            if key_text == "frame_refs" and isinstance(item, list):
+                projected[key_text] = [Path(str(row)).name for row in item]
+            elif key_text in {"frame_ref", "image_path"} and isinstance(item, str):
+                projected[key_text] = Path(item).name
+            else:
+                projected[key_text] = semantic_result_projection(item)
+        return projected
+    if isinstance(value, list):
+        return [semantic_result_projection(item) for item in value]
+    return value
+
+
+def stable_json_sha256(value: Any) -> str:
+    return hashlib.sha256(
+        json.dumps(
+            value,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    ).hexdigest()
 
 
 @contextmanager
@@ -480,23 +513,25 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             shadow_source_identity=source,
             shadow_table_identity=table,
         )
+        pipeline.frame_parser.ocr_engine.reset_performance_stats()
+        pipeline.frame_parser.chat_parser.reset_token_similarity_performance_stats()
         parse_started = time.perf_counter()
         production_result = pipeline.parse_hand(
             image_paths,
             frame_indices=source_frame_indices,
         )
         parse_elapsed = time.perf_counter() - parse_started
+        ocr_performance = pipeline.frame_parser.get_ocr_performance_stats()
+        chat_similarity_performance = (
+            pipeline.frame_parser.chat_parser.get_token_similarity_performance_stats()
+        )
         shadow = dict(pipeline.shadow_hand_epoch_debug or {})
         epochs = summarize_epochs(shadow.get("epochs") or [], fps=fps)
         production_payload = production_result.model_dump(mode="json")
-        production_digest = hashlib.sha256(
-            json.dumps(
-                production_payload,
-                ensure_ascii=False,
-                sort_keys=True,
-                separators=(",", ":"),
-            ).encode("utf-8")
-        ).hexdigest()
+        production_digest = stable_json_sha256(production_payload)
+        production_semantic_digest = stable_json_sha256(
+            semantic_result_projection(production_payload)
+        )
         ground_truth = load_ground_truth(
             Path(args.ground_truth_json).resolve() if args.ground_truth_json else None
         )
@@ -540,6 +575,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                 "warnings": production_result.warnings,
                 "errors": production_result.errors,
                 "sha256": production_digest,
+                "semantic_sha256": production_semantic_digest,
                 "contains_shadow_fields": _contains_shadow_key(production_payload),
             },
             "shadow": compact_shadow_payload(shadow, epochs),
@@ -557,6 +593,8 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                 "message_observations": shadow.get("message_observations_in_call", 0),
                 "message_occurrences": shadow.get("occurrences_in_call", 0),
                 "hand_epochs": len(epochs),
+                "ocr_profile": ocr_performance,
+                "chat_similarity_profile": chat_similarity_performance,
             },
         }
         _json_dump(output_path, payload)

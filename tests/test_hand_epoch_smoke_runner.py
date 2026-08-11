@@ -4,6 +4,8 @@ from scripts.run_hand_epoch_smoke import (
     compact_artifact_payload,
     compare_starts,
     load_ground_truth,
+    semantic_result_projection,
+    stable_json_sha256,
     summarize_epochs,
 )
 
@@ -108,3 +110,29 @@ def test_artifact_compaction_preserves_boundary_chain_and_is_idempotent() -> Non
     assert compact == second
     assert compact["shadow"]["occurrence_status_counts"] == {"replay_candidate": 1}
     assert compact["shadow"]["boundary_occurrence_diagnostics"][0]["epoch_ordinal"] == 0
+
+
+def test_semantic_result_hash_ignores_only_runtime_fields() -> None:
+    before = {
+        "hand": {
+            "events": [{"event_type": "calls", "amount": 100}],
+            "frame_refs": ["C:/temp/run_a/key_0001.png"],
+            "runtime_timing": {"total_sec": 12.0},
+        },
+        "parsed_at": "2026-08-11T12:00:00Z",
+        "parse_duration_ms": 5000,
+    }
+    after = {
+        "hand": {
+            "events": [{"event_type": "calls", "amount": 100}],
+            "frame_refs": ["D:/other/run_b/key_0001.png"],
+            "runtime_timing": {"total_sec": 2.0},
+        },
+        "parsed_at": "2026-08-11T12:01:00Z",
+        "parse_duration_ms": 1000,
+    }
+
+    assert stable_json_sha256(before) != stable_json_sha256(after)
+    assert stable_json_sha256(semantic_result_projection(before)) == stable_json_sha256(
+        semantic_result_projection(after)
+    )

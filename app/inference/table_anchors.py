@@ -947,7 +947,15 @@ def _read_numeric_from_roi(
     if crop is None:
         return None, 0.0
     t0 = time.perf_counter()
-    ocr_row = ocr.read_text(crop, mode="numeric")
+    set_context = getattr(ocr, "set_profile_context", None)
+    clear_context = getattr(ocr, "clear_profile_context", None)
+    if callable(set_context):
+        set_context(entity="table_anchor", frame_index=None)
+    try:
+        ocr_row = ocr.read_text(crop, mode="numeric")
+    finally:
+        if callable(clear_context):
+            clear_context()
     _add_stage_time(runtime_diag, "numeric_ocr_sec", time.perf_counter() - t0)
     _inc_counter(runtime_diag, "ocr_numeric_calls", 1)
     parsed, parse_conf = parse_int(str(ocr_row.text or ""))
@@ -996,7 +1004,15 @@ def _read_text_from_roi(
     if crop is None:
         return "", 0.0
     t0 = time.perf_counter()
-    ocr_row = ocr.read_text(crop, mode="text")
+    set_context = getattr(ocr, "set_profile_context", None)
+    clear_context = getattr(ocr, "clear_profile_context", None)
+    if callable(set_context):
+        set_context(entity="table_anchor", frame_index=None)
+    try:
+        ocr_row = ocr.read_text(crop, mode="text")
+    finally:
+        if callable(clear_context):
+            clear_context()
     _add_stage_time(runtime_diag, "marker_text_ocr_sec", time.perf_counter() - t0)
     _inc_counter(runtime_diag, "ocr_text_calls", 1)
     text = str(ocr_row.text or "").strip()

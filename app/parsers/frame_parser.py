@@ -655,6 +655,23 @@ class FrameParser:
     def get_vision_stats(self) -> Dict[str, Any]:
         return self.vision_pipeline.get_stats()
 
+    def get_ocr_performance_stats(self) -> Dict[str, Any]:
+        getter = getattr(self.ocr_engine, "get_performance_stats", None)
+        return dict(getter() or {}) if callable(getter) else {}
+
+    def _ocr_read(self, image_region: np.ndarray, *, mode: str = "default", entity: str = "unknown") -> Any:
+        """Call OCR with opt-in diagnostic context while preserving fake-engine compatibility."""
+
+        set_context = getattr(self.ocr_engine, "set_profile_context", None)
+        clear_context = getattr(self.ocr_engine, "clear_profile_context", None)
+        if callable(set_context):
+            set_context(entity=entity, frame_index=self._current_frame_index)
+        try:
+            return self.ocr_engine.read_text(image_region, mode=mode)
+        finally:
+            if callable(clear_context):
+                clear_context()
+
     def _new_nick_profile_frame(self) -> Dict[str, Any]:
         return {
             "seats_total": 0,
@@ -2806,7 +2823,7 @@ class FrameParser:
             cv2.putText(overlay, label, (x1, max(15, y1 - 4)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, color, 1, cv2.LINE_AA)
 
             ocr_crop = remap if remap is not None and remap.size > 0 else raw
-            ocr = self.ocr_engine.read_text(ocr_crop, mode=mode)
+            ocr = self._ocr_read(ocr_crop, mode=mode, entity=group)
 
             artifacts.append({
                 "frame": frame_name,
@@ -2864,7 +2881,7 @@ class FrameParser:
                     cv2.LINE_AA,
                 )
                 ocr_crop = remap if remap is not None and remap.size > 0 else raw
-                ocr = self.ocr_engine.read_text(ocr_crop, mode="text")
+                ocr = self._ocr_read(ocr_crop, mode="text", entity="chat")
                 artifacts.append(
                     {
                         "frame": frame_name,
@@ -2982,7 +2999,7 @@ class FrameParser:
         if posts_sb > 0 and posts_bb > 0:
             return analysis
 
-        rescue_ocr = self.ocr_engine.read_text(crop, mode="chat_lines")
+        rescue_ocr = self._ocr_read(crop, mode="chat_lines", entity="chat")
         rescue_text = str(rescue_ocr.text or "").strip()
         if not rescue_text:
             return analysis
@@ -3286,7 +3303,7 @@ class FrameParser:
                     scanned_block_raw_lines[block_id] = []
                     return []
                 ocr_t0 = time.perf_counter()
-                ocr_result = self.ocr_engine.read_text(block_crop, mode="chat_lines")
+                ocr_result = self._ocr_read(block_crop, mode="chat_lines", entity="chat")
                 chat_ocr_elapsed_ms += (time.perf_counter() - ocr_t0) * 1000.0
                 raw = str(ocr_result.text or "").replace("\r\n", "\n").replace("\r", "\n")
                 raw_split = [str(ln or "") for ln in raw.split("\n")]
@@ -3362,7 +3379,7 @@ class FrameParser:
 
             if chat_text is None:
                 ocr_t0 = time.perf_counter()
-                ocr_result = self.ocr_engine.read_text(crop, mode="chat")
+                ocr_result = self._ocr_read(crop, mode="chat", entity="chat")
                 chat_ocr_elapsed_ms += (time.perf_counter() - ocr_t0) * 1000.0
                 if ocr_result.text:
                     chat_text = ocr_result.text
@@ -3400,7 +3417,7 @@ class FrameParser:
                 if prof is not None:
                     prof["chat_targeted_retry_attempts"] = int(prof.get("chat_targeted_retry_attempts", 0)) + 1
                 retry_t0 = time.perf_counter()
-                retry_ocr = self.ocr_engine.read_text(crop, mode="chat_lines")
+                retry_ocr = self._ocr_read(crop, mode="chat_lines", entity="chat")
                 chat_ocr_elapsed_ms += (time.perf_counter() - retry_t0) * 1000.0
                 retry_text = str(retry_ocr.text or "").strip()
                 if retry_text and retry_text != str(chat_text):
@@ -3424,7 +3441,7 @@ class FrameParser:
                 and analysis is not None
             ):
                 candidate_t0 = time.perf_counter()
-                candidate_ocr = self.ocr_engine.read_text(crop, mode="chat_lines")
+                candidate_ocr = self._ocr_read(crop, mode="chat_lines", entity="chat")
                 chat_ocr_elapsed_ms += (time.perf_counter() - candidate_t0) * 1000.0
                 candidate_text = str(candidate_ocr.text or "").strip()
                 baseline_text = str(chat_text or "").strip()
@@ -3673,7 +3690,7 @@ class FrameParser:
                         pot_chips = int(v_res.value) if v_res.value is not None else None
 
                 if pot_chips is None and self._allow_classic_fallback():
-                    ocr_result = self.ocr_engine.read_text(crop, mode="numeric")
+                    ocr_result = self._ocr_read(crop, mode="numeric", entity="pot")
                     if ocr_result.text:
                         pot_text = ocr_result.text
                         chips = parse_chips(ocr_result.text)
@@ -3748,7 +3765,7 @@ class FrameParser:
 
                 if players_val is None and self._allow_classic_fallback():
                     crop_ocr = self._remap_content_bbox(crop, mode="numeric")
-                    ocr_result = self.ocr_engine.read_text(crop_ocr, mode="numeric")
+                    ocr_result = self._ocr_read(crop_ocr, mode="numeric", entity="players_left")
                     players_raw = ocr_result.text or players_raw
                     val, conf = parse_int(ocr_result.text)
                     if val is not None:
@@ -3782,7 +3799,7 @@ class FrameParser:
         if pp_roi:
             crop = self._crop_roi(image, pp_roi)
             if crop is not None:
-                ocr_result = self.ocr_engine.read_text(crop, mode="numeric")
+                ocr_result = self._ocr_read(crop, mode="numeric", entity="paid_places")
                 result.tournament_context.paid_places_raw = ocr_result.text or None
                 val, conf = parse_int(ocr_result.text)
                 result.tournament_context.paid_places = val
@@ -3797,7 +3814,7 @@ class FrameParser:
         if tn_roi:
             crop = self._crop_roi(image, tn_roi)
             if crop is not None:
-                ocr_result = self.ocr_engine.read_text(crop)
+                ocr_result = self._ocr_read(crop, entity="tournament_name")
                 result.tournament_context.tournament_name_raw = ocr_result.text or None
                 if self.debug_writer:
                     self.debug_writer.save_crop(crop, "global_tournament_name")
@@ -3808,7 +3825,7 @@ class FrameParser:
         if bi_roi:
             crop = self._crop_roi(image, bi_roi)
             if crop is not None:
-                ocr_result = self.ocr_engine.read_text(crop)
+                ocr_result = self._ocr_read(crop, entity="buy_in")
                 result.tournament_context.buy_in_raw = ocr_result.text or None
                 if self.debug_writer:
                     self.debug_writer.save_crop(crop, "global_buy_in")
@@ -4487,7 +4504,7 @@ class FrameParser:
                                 prof["sources_tried"] += 1
 
                             t_ocr = time.perf_counter()
-                            txt_res = self.ocr_engine.read_text(cimg, mode="text")
+                            txt_res = self._ocr_read(cimg, mode="text", entity="nick")
                             ocr_calls_for_seat += 1
                             text_calls_for_seat += 1
                             txt_ms = (time.perf_counter() - t_ocr) * 1000.0
@@ -4632,7 +4649,7 @@ class FrameParser:
                                     self._nick_profile_bump_counter(prof, "default_call_conditions", "repeat_blocked")
                             if should_try_default:
                                 t_ocr = time.perf_counter()
-                                def_res = self.ocr_engine.read_text(cimg, mode="default")
+                                def_res = self._ocr_read(cimg, mode="default", entity="nick")
                                 ocr_calls_for_seat += 1
                                 default_calls_for_seat += 1
                                 def_ms = (time.perf_counter() - t_ocr) * 1000.0
@@ -5267,7 +5284,7 @@ class FrameParser:
                         for src_name, ocr_crop in ocr_sources:
                             if stack_value is not None and src_name == "original":
                                 break
-                            ocr_try = self.ocr_engine.read_text(ocr_crop, mode="numeric")
+                            ocr_try = self._ocr_read(ocr_crop, mode="numeric", entity="stack")
                             if ocr_result is None:
                                 ocr_result = ocr_try
                             cand_value, cand_text, cand_meta = self._normalize_stack_numeric_candidate(
@@ -5349,7 +5366,7 @@ class FrameParser:
                             stack_manual_recovery_attempted = True
                         for recovery_tag, recovery_crop in recovery_crops:
                             remapped_recovery = self._remap_content_bbox(recovery_crop, mode="numeric")
-                            ocr_try = self.ocr_engine.read_text(remapped_recovery, mode="numeric")
+                            ocr_try = self._ocr_read(remapped_recovery, mode="numeric", entity="stack")
                             cand_value, cand_text, cand_meta = self._normalize_stack_numeric_candidate(
                                 ocr_try.text or "",
                                 stack_zone_name,
@@ -5781,7 +5798,7 @@ class FrameParser:
                         action_type = overlay_action_hint
                         action_raw = str(overlay_action_hint).upper()
                     else:
-                        ocr_result = self.ocr_engine.read_text(crop, mode="text")
+                        ocr_result = self._ocr_read(crop, mode="text", entity="action")
                         action_raw = ocr_result.text or None
                         action_type = self._parse_action_label_type(action_raw or "")
                         if action_type is None and overlay_action_hint and overlay_trigger:
@@ -5819,7 +5836,7 @@ class FrameParser:
         if "bet_amount_bb" in zones:
             crop = self._crop_roi(image, zones["bet_amount_bb"])
             if crop is not None:
-                ocr_result = self.ocr_engine.read_text(crop)
+                ocr_result = self._ocr_read(crop, entity="action")
                 seat.sizing_bb_raw = ocr_result.text or None
                 val, conf = parse_number(ocr_result.text)
                 seat.sizing_bb = val

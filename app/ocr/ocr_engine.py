@@ -1,10 +1,14 @@
 """OCR Engine with real pytesseract support and stub fallback."""
 
+from collections import Counter, OrderedDict
 from dataclasses import dataclass
-from typing import Optional, Tuple
+from typing import Any, Optional, Tuple
 from pathlib import Path
+import hashlib
 import numpy as np
+import os
 import re
+import time
 
 
 # Default Tesseract path on Windows
@@ -22,10 +26,34 @@ class OCRResult:
 class OCREngine:
     """OCR engine with pytesseract backend."""
 
+    _global_profile_rows: list[dict[str, Any]] = []
+    _global_profile_seen_keys: Counter[tuple[str, str, tuple[int, ...], str, str]] = Counter()
+
     def __init__(self, use_stub: bool = False, tesseract_path: Optional[str] = None):
         self.use_stub = use_stub
         self._tesseract_available = False
         self._pytesseract = None
+        self._profile_enabled = os.getenv("ENABLE_OCR_PERF_PROFILE", "0").strip().lower() in {
+            "1", "true", "yes", "on"
+        }
+        self._exact_cache_enabled = os.getenv("ENABLE_EXACT_OCR_CACHE", "1").strip().lower() in {
+            "1", "true", "yes", "on"
+        }
+        try:
+            self._exact_cache_max_entries = max(1, int(os.getenv("EXACT_OCR_CACHE_MAX_ENTRIES", "512")))
+        except ValueError:
+            self._exact_cache_max_entries = 512
+        # The cache is byte-exact and mode-specific; misses retain the complete
+        # preprocessing/variant route and therefore cannot lower OCR quality.
+        self._exact_cache: OrderedDict[
+            tuple[str, tuple[int, ...], str, str], OCRResult
+        ] = OrderedDict()
+        self._profile_entity = "unknown"
+        self._profile_frame_index: Optional[int] = None
+        self._profile_rows = type(self)._global_profile_rows
+        self._profile_seen_keys = type(self)._global_profile_seen_keys
+        self._profile_backend_calls_current = 0
+        self._profile_backend_ms_current = 0.0
         
         if not use_stub:
             try:
@@ -61,10 +89,172 @@ class OCREngine:
         if image_region is None or image_region.size == 0:
             return OCRResult(text="", confidence=0.0)
 
-        if self.use_stub or not self._tesseract_available:
-            return self._stub_read(image_region)
+        started = time.perf_counter() if self._profile_enabled else 0.0
+        cache_key = (
+            self._exact_cache_key(image_region, mode)
+            if (self._profile_enabled or self._exact_cache_enabled)
+            else None
+        )
+        profile_key = (
+            self._profile_entity,
+            mode,
+            cache_key[1] if cache_key is not None else tuple(),
+            cache_key[2] if cache_key is not None else "",
+            cache_key[3] if cache_key is not None else "",
+        )
+        repeated_exact = bool(cache_key is not None and self._profile_seen_keys[profile_key] > 0)
+        if self._profile_enabled and cache_key is not None:
+            self._profile_seen_keys[profile_key] += 1
+        self._profile_backend_calls_current = 0
+        self._profile_backend_ms_current = 0.0
 
-        return self._tesseract_read(image_region, mode)
+        cached = self._exact_cache.get(cache_key) if (self._exact_cache_enabled and cache_key is not None) else None
+        if cached is not None:
+            self._exact_cache.move_to_end(cache_key)
+            result = OCRResult(text=cached.text, confidence=cached.confidence, raw_text=cached.raw_text)
+            if self._profile_enabled:
+                self._record_profile_row(
+                    mode=mode,
+                    elapsed_ms=(time.perf_counter() - started) * 1000.0,
+                    repeated_exact=repeated_exact,
+                    cache_hit=True,
+                )
+            return result
+
+        if self.use_stub or not self._tesseract_available:
+            result = self._stub_read(image_region)
+        else:
+            result = self._tesseract_read(image_region, mode)
+
+        cacheable_result = bool(result.text or not result.raw_text)
+        if self._exact_cache_enabled and cache_key is not None and cacheable_result:
+            self._exact_cache[cache_key] = OCRResult(
+                text=result.text,
+                confidence=result.confidence,
+                raw_text=result.raw_text,
+            )
+            self._exact_cache.move_to_end(cache_key)
+            while len(self._exact_cache) > self._exact_cache_max_entries:
+                self._exact_cache.popitem(last=False)
+        if self._profile_enabled:
+            self._record_profile_row(
+                mode=mode,
+                elapsed_ms=(time.perf_counter() - started) * 1000.0,
+                repeated_exact=repeated_exact,
+                cache_hit=False,
+            )
+        return result
+
+    def set_profile_context(self, *, entity: str, frame_index: Optional[int]) -> None:
+        """Attach opt-in diagnostic labels to the next OCR call."""
+
+        if not self._profile_enabled:
+            return
+        self._profile_entity = str(entity or "unknown")
+        self._profile_frame_index = int(frame_index) if frame_index is not None else None
+
+    def clear_profile_context(self) -> None:
+        if not self._profile_enabled:
+            return
+        self._profile_entity = "unknown"
+        self._profile_frame_index = None
+
+    def get_performance_stats(self) -> dict[str, Any]:
+        """Return aggregate diagnostics without changing OCR results."""
+
+        rows = list(self._profile_rows)
+
+        def summarize(values: list[float]) -> dict[str, Any]:
+            ordered = sorted(float(value) for value in values)
+            if not ordered:
+                return {"count": 0, "total_ms": 0.0, "mean_ms": 0.0, "p50_ms": 0.0, "p95_ms": 0.0, "max_ms": 0.0}
+
+            def percentile(fraction: float) -> float:
+                index = max(0, min(len(ordered) - 1, int(round((len(ordered) - 1) * fraction))))
+                return ordered[index]
+
+            return {
+                "count": len(ordered),
+                "total_ms": round(sum(ordered), 3),
+                "mean_ms": round(sum(ordered) / len(ordered), 3),
+                "p50_ms": round(percentile(0.50), 3),
+                "p95_ms": round(percentile(0.95), 3),
+                "max_ms": round(ordered[-1], 3),
+            }
+
+        def grouped(field: str) -> dict[str, Any]:
+            buckets: dict[str, list[float]] = {}
+            for row in rows:
+                buckets.setdefault(str(row.get(field) or "unknown"), []).append(float(row.get("elapsed_ms") or 0.0))
+            return {name: summarize(values) for name, values in sorted(buckets.items())}
+
+        entity_mode: dict[str, list[float]] = {}
+        for row in rows:
+            key = f"{row.get('entity') or 'unknown'}:{row.get('mode') or 'default'}"
+            entity_mode.setdefault(key, []).append(float(row.get("elapsed_ms") or 0.0))
+        frames = {int(row["frame_index"]) for row in rows if row.get("frame_index") is not None}
+        backend_calls = sum(int(row.get("backend_calls") or 0) for row in rows)
+        backend_ms = sum(float(row.get("backend_ms") or 0.0) for row in rows)
+        return {
+            "enabled": self._profile_enabled,
+            "cache_enabled": self._exact_cache_enabled,
+            "cache_max_entries": self._exact_cache_max_entries,
+            "sampled_frames": len(frames),
+            "logical_ocr": summarize([float(row.get("elapsed_ms") or 0.0) for row in rows]),
+            "backend_calls": backend_calls,
+            "backend_total_ms": round(backend_ms, 3),
+            "backend_mean_ms": round(backend_ms / backend_calls, 3) if backend_calls else 0.0,
+            "cache_hits": sum(1 for row in rows if bool(row.get("cache_hit"))),
+            "cache_misses": sum(1 for row in rows if not bool(row.get("cache_hit"))),
+            "exact_repeat_calls": sum(1 for row in rows if bool(row.get("repeated_exact"))),
+            "by_entity": grouped("entity"),
+            "by_mode": grouped("mode"),
+            "by_entity_mode": {name: summarize(values) for name, values in sorted(entity_mode.items())},
+        }
+
+    @classmethod
+    def reset_performance_stats(cls) -> None:
+        cls._global_profile_rows.clear()
+        cls._global_profile_seen_keys.clear()
+
+    def _exact_cache_key(
+        self,
+        image_region: np.ndarray,
+        mode: str,
+    ) -> tuple[str, tuple[int, ...], str, str]:
+        contiguous = np.ascontiguousarray(image_region)
+        digest = hashlib.blake2b(contiguous.view(np.uint8), digest_size=16).hexdigest()
+        return (str(mode), tuple(int(value) for value in contiguous.shape), str(contiguous.dtype), digest)
+
+    def _record_profile_row(
+        self,
+        *,
+        mode: str,
+        elapsed_ms: float,
+        repeated_exact: bool,
+        cache_hit: bool,
+    ) -> None:
+        self._profile_rows.append(
+            {
+                "entity": self._profile_entity,
+                "mode": str(mode),
+                "frame_index": self._profile_frame_index,
+                "elapsed_ms": float(elapsed_ms),
+                "backend_calls": int(self._profile_backend_calls_current),
+                "backend_ms": float(self._profile_backend_ms_current),
+                "repeated_exact": bool(repeated_exact),
+                "cache_hit": bool(cache_hit),
+            }
+        )
+
+    def _run_image_to_data(self, image: np.ndarray, **kwargs: Any) -> dict[str, Any]:
+        started = time.perf_counter() if self._profile_enabled else 0.0
+        try:
+            return self._pytesseract.image_to_data(image, **kwargs)
+        finally:
+            if self._profile_enabled:
+                self._profile_backend_calls_current += 1
+                self._profile_backend_ms_current += (time.perf_counter() - started) * 1000.0
 
     def _preprocess_image(self, image_region: np.ndarray, mode: str) -> np.ndarray:
         """Preprocess image for OCR based on mode."""
@@ -132,7 +322,7 @@ class OCREngine:
             lang = "eng+rus" if mode in {"chat", "chat_lines"} else "eng"
 
             # Run OCR with confidence
-            data = self._pytesseract.image_to_data(
+            data = self._run_image_to_data(
                 processed,
                 output_type=self._pytesseract.Output.DICT,
                 config=config,
@@ -229,7 +419,7 @@ class OCREngine:
         best_score = -1.0
         for _, img in variants:
             for cfg in configs:
-                data = self._pytesseract.image_to_data(
+                data = self._run_image_to_data(
                     img, output_type=self._pytesseract.Output.DICT, config=cfg
                 )
                 texts = []
