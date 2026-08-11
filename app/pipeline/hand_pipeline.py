@@ -9,14 +9,26 @@ Orchestrates the complete parsing flow:
 
 import time
 from pathlib import Path
-from typing import List, Optional, Union
+from typing import Any, List, Optional, Union
 
 import cv2
 import numpy as np
 
 from app.models.frame_record import FrameResult
 from app.models.hand_record import HandRecord, HandParsingResult
+from app.event_core import (
+    HandEvidence,
+    HandTracker,
+    MessageOccurrence,
+    MessageOccurrenceBuilder,
+    ObservationSource,
+    SourceIdentity,
+    TableIdentity,
+    adapt_frame_reconstructed_messages,
+    create_frame_identity,
+)
 from app.parsers.frame_parser import FrameParser
+from app.parsers.chat_parser import ChatParser
 from app.pipeline.hand_aggregator import HandAggregator
 from app.roi.roi_registry import load_roi_template
 
@@ -35,11 +47,29 @@ class HandPipeline:
         roi_template_path: str = "roi-template-v2.json",
         debug_mode: bool = False,
         debug_output_dir: str = "debug",
-        use_ocr_stub: bool = False
+        use_ocr_stub: bool = False,
+        shadow_hand_tracking: bool = False,
+        shadow_source_identity: SourceIdentity | None = None,
+        shadow_table_identity: TableIdentity | None = None,
     ):
         self.roi_template_path = roi_template_path
         self.debug_mode = debug_mode
         self.debug_output_dir = debug_output_dir
+        self.shadow_hand_tracking = bool(shadow_hand_tracking)
+        self.shadow_source_identity = shadow_source_identity
+        self.shadow_table_identity = shadow_table_identity
+        self.shadow_hand_epoch_debug: dict[str, Any] | None = None
+
+        if self.shadow_hand_tracking:
+            if shadow_source_identity is None or shadow_table_identity is None:
+                raise ValueError(
+                    "shadow hand tracking requires explicit SourceIdentity and TableIdentity"
+                )
+            if shadow_table_identity.source_id != shadow_source_identity.source_id:
+                raise ValueError("shadow source and table identities must refer to the same source")
+            self.shadow_hand_tracker: HandTracker | None = HandTracker(shadow_table_identity)
+        else:
+            self.shadow_hand_tracker = None
         
         self.frame_parser = FrameParser(
             roi_template_path=roi_template_path,
@@ -104,6 +134,19 @@ class HandPipeline:
             except Exception as e:
                 result.errors.append(f"Failed to aggregate frames: {str(e)}")
                 result.success = False
+
+        # Strictly additive diagnostics: no shadow field is written to result or
+        # HandRecord, and a shadow failure cannot change production HH behavior.
+        if self.shadow_hand_tracking and frame_results:
+            try:
+                self._run_shadow_hand_tracking(frame_results)
+            except Exception as exc:
+                self.shadow_hand_epoch_debug = {
+                    "enabled": True,
+                    "status": "error",
+                    "error_type": type(exc).__name__,
+                    "error": str(exc),
+                }
         
         # Check success criteria
         if result.hand and result.events_extracted > 0:
@@ -116,6 +159,71 @@ class HandPipeline:
             result.errors.append("No hand data could be extracted")
         
         return result
+
+    def _run_shadow_hand_tracking(self, frame_results: List[FrameResult]) -> None:
+        """Feed normalized message occurrences to the optional shadow tracker."""
+
+        source = self.shadow_source_identity
+        table = self.shadow_table_identity
+        tracker = self.shadow_hand_tracker
+        if source is None or table is None or tracker is None:
+            raise RuntimeError("shadow hand tracker is not configured")
+
+        message_observations = []
+        for frame in frame_results:
+            absolute_frame_index = int(frame.parser_meta.frame_index)
+            frame_identity = create_frame_identity(
+                source,
+                table=table,
+                absolute_frame_index=absolute_frame_index,
+            )
+            message_observations.extend(
+                adapt_frame_reconstructed_messages(
+                    frame,
+                    frame_identity=frame_identity,
+                    source=ObservationSource.OCR,
+                )
+            )
+        message_observations.sort(
+            key=lambda row: (
+                row.absolute_frame_index,
+                row.position.message_index
+                if row.position is not None and row.position.message_index is not None
+                else -1,
+            )
+        )
+        occurrences = MessageOccurrenceBuilder(
+            source_id=source.source_id,
+            table_id=table.table_id,
+        ).build(message_observations)
+        semantic_evidence = tuple(self._classify_shadow_occurrence(row) for row in occurrences)
+        tracker.track(semantic_evidence, finalize_pending=True)
+        payload = tracker.debug_payload(table.table_id)
+        payload.update(
+            {
+                "enabled": True,
+                "status": "ok",
+                "occurrences_in_call": len(occurrences),
+            }
+        )
+        self.shadow_hand_epoch_debug = payload
+
+    @staticmethod
+    def _classify_shadow_occurrence(occurrence: MessageOccurrence) -> HandEvidence:
+        """Reuse the existing chat parser; the tracker never parses raw OCR."""
+
+        parsed = ChatParser().parse_chat_text(occurrence.normalized_text)
+        event = next(
+            (
+                row
+                for row in parsed
+                if str(getattr(row, "event_type", "")).strip().lower() != "unmatched"
+            ),
+            parsed[0] if parsed else None,
+        )
+        if event is None:
+            return HandEvidence(occurrence=occurrence, event_type="unknown")
+        return HandEvidence.from_event(occurrence, event)
     
     def parse_single_frame(self, image_path: str) -> HandParsingResult:
         """Parse a single frame image.
