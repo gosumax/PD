@@ -55,6 +55,13 @@ from app.ocr.ocr_engine import OCREngine, parse_number, parse_int
 from app.debug.debug_writer import DebugWriter
 from app.parsers.chat_parser import ChatParser
 from app.parsers.chat_reconstruction import ChatBlockReconstructor
+from app.parsers.state_aware_cache import (
+    ROIChangeDecision,
+    ROIChangeState,
+    SeatHandState,
+    StateAwareMode,
+    StateAwareParserCache,
+)
 from app.vision.pipeline import VisionPipeline
 from app.roi.chat_blocks import (
     ChatBlock,
@@ -651,6 +658,36 @@ class FrameParser:
             "transition_until_frame": -1,
             "last_targeted_retry_frame": -1,
         }
+        state_mode = StateAwareMode.parse(os.getenv("STATE_AWARE_MODE", "gated"))
+        try:
+            state_unchanged_mean = float(os.getenv("STATE_AWARE_UNCHANGED_MEAN_DELTA", "0.004"))
+        except ValueError:
+            state_unchanged_mean = 0.004
+        try:
+            state_changed_mean = float(os.getenv("STATE_AWARE_CHANGED_MEAN_DELTA", "0.014"))
+        except ValueError:
+            state_changed_mean = 0.014
+        try:
+            state_unchanged_ratio = float(os.getenv("STATE_AWARE_UNCHANGED_PIXEL_RATIO", "0.002"))
+        except ValueError:
+            state_unchanged_ratio = 0.002
+        try:
+            state_changed_ratio = float(os.getenv("STATE_AWARE_CHANGED_PIXEL_RATIO", "0.050"))
+        except ValueError:
+            state_changed_ratio = 0.050
+        self.state_aware = StateAwareParserCache(
+            mode=state_mode,
+            unchanged_mean_delta=state_unchanged_mean,
+            changed_mean_delta=state_changed_mean,
+            unchanged_pixel_ratio=state_unchanged_ratio,
+            changed_pixel_ratio=state_changed_ratio,
+        )
+        self.enable_state_aware_stack_gating = os.getenv(
+            "ENABLE_STATE_AWARE_STACK_GATING",
+            "0",
+        ).strip().lower() in {"1", "true", "yes", "on"}
+        self._state_hand_changed_this_frame = False
+        self._state_chat_decision: Optional[ROIChangeDecision] = None
 
     def get_vision_stats(self) -> Dict[str, Any]:
         return self.vision_pipeline.get_stats()
@@ -659,6 +696,20 @@ class FrameParser:
         getter = getattr(self.ocr_engine, "get_performance_stats", None)
         return dict(getter() or {}) if callable(getter) else {}
 
+    def get_state_aware_stats(self) -> Dict[str, Any]:
+        stats = self.state_aware.stats()
+        stats["gating_policy"] = {
+            "chat_blocks": bool(self.enable_chat_block_reconstruction),
+            "chat_full_frame": not bool(self.enable_chat_block_reconstruction),
+            "forced_blind_rescue": "resolved_once",
+            "nick": "existing_temporal_policy_only",
+            "stack": bool(self.enable_state_aware_stack_gating),
+            "table_context": True,
+            "fold_terminal": "trusted_production_boundary_only",
+            "shadow_hand_epoch_resets_cache": False,
+        }
+        return stats
+
     def _ocr_read(self, image_region: np.ndarray, *, mode: str = "default", entity: str = "unknown") -> Any:
         """Call OCR with opt-in diagnostic context while preserving fake-engine compatibility."""
 
@@ -666,6 +717,7 @@ class FrameParser:
         clear_context = getattr(self.ocr_engine, "clear_profile_context", None)
         if callable(set_context):
             set_context(entity=entity, frame_index=self._current_frame_index)
+        self.state_aware.record_actual_read(entity)
         try:
             return self.ocr_engine.read_text(image_region, mode=mode)
         finally:
@@ -1125,7 +1177,12 @@ class FrameParser:
             self._nick_history_by_seat.clear()
             self._stack_history_by_seat.clear()
 
-    def _prepare_nick_temporal_state(self, result: FrameResult) -> None:
+    def _prepare_nick_temporal_state(
+        self,
+        result: FrameResult,
+        *,
+        hand_changed: Optional[bool] = None,
+    ) -> None:
         """Reset/prepare nick temporal cache for current frame sequence."""
         prof = self._nick_profile_frame
         if not self.enable_nick_temporal_cache:
@@ -1137,7 +1194,11 @@ class FrameParser:
         if self._nick_last_frame_index is not None and result.parser_meta.frame_index <= self._nick_last_frame_index:
             should_reset = True
             clear_history = True
-        elif self._chat_has_new_hand_event(result.table_context.chat_events):
+        elif bool(
+            self._chat_has_new_hand_event(result.table_context.chat_events)
+            if hand_changed is None
+            else hand_changed
+        ):
             should_reset = True
 
         if should_reset:
@@ -2151,6 +2212,9 @@ class FrameParser:
         result.parser_meta.image_hash = self._compute_file_hash(image_path)
         self._current_frame_index = frame_index
         self._current_frame_hash = result.parser_meta.image_hash
+        self.state_aware.begin_frame(frame_index)
+        self._state_hand_changed_this_frame = False
+        self._state_chat_decision = None
         self._nick_profile_frame = self._new_nick_profile_frame() if self.enable_nick_latency_profile else None
         self._chat_roi_runtime_debug = {}
         self._nick_coarse_chat_event_override = False
@@ -2165,6 +2229,9 @@ class FrameParser:
         # Chat-first: parse chat region first if available
         if self.roi_template.is_chat_first:
             self._parse_chat_region(image, result)
+            self._state_hand_changed_this_frame = self.state_aware.observe_events(
+                result.table_context.chat_events
+            )
             self._nick_coarse_chat_event_override = bool(
                 result.table_context.chat_new_lines or result.table_context.chat_first_seen_lines
             )
@@ -2173,7 +2240,10 @@ class FrameParser:
         self._parse_table_context(image, result)
         self._parse_tournament_context(image, result)
         self._parse_stage(image, result)
-        self._prepare_nick_temporal_state(result)
+        self._prepare_nick_temporal_state(
+            result,
+            hand_changed=self._state_hand_changed_this_frame,
+        )
         self._update_transition_coarse_scan(image)
         self._parse_seats(image, result)
         self._parse_shown_cards(image, result)
@@ -2914,6 +2984,40 @@ class FrameParser:
             return 0
         return sum(1 for row in rows if str(row.get("event_type") or "").strip().lower() == target)
 
+    @staticmethod
+    def _chat_heavy_semantic_projection(analysis: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Project OCR output to poker-relevant values for shadow validation.
+
+        Tesseract can vary punctuation or unmatched noise without changing any
+        usable event.  Gating safety is evaluated on the canonical values the
+        parser can consume: event type, actor, amount, hand/street and cards.
+        """
+
+        out: List[Dict[str, Any]] = []
+        for row in list((analysis or {}).get("all_events") or []):
+            if not isinstance(row, dict):
+                continue
+            event_type = str(row.get("event_type") or "").strip().lower()
+            if not event_type or event_type == "unmatched":
+                continue
+            out.append(
+                {
+                    "event_type": event_type,
+                    "actor": str(
+                        row.get("nick_resolved")
+                        or row.get("nick_raw")
+                        or row.get("actor")
+                        or ""
+                    ).strip(),
+                    "amount": _safe_int(row.get("amount")),
+                    "hand_id": str(row.get("hand_id") or "").strip(),
+                    "street": str(row.get("street") or "").strip().lower(),
+                    "cards": list(row.get("cards") or []),
+                    "line_hash": str(row.get("line_hash") or ""),
+                }
+            )
+        return out
+
     def _chat_dual_path_guard_eval(
         self,
         baseline_analysis: Dict[str, Any],
@@ -2999,6 +3103,36 @@ class FrameParser:
         if posts_sb > 0 and posts_bb > 0:
             return analysis
 
+        missing_types = set()
+        if posts_sb <= 0:
+            missing_types.add("posts_small_blind")
+        if posts_bb <= 0:
+            missing_types.add("posts_big_blind")
+        already_rescued = {
+            str(value).strip().lower()
+            for value in list(chat_state.get("forced_bet_rescued_types") or [])
+            if str(value).strip()
+        }
+        if (
+            self.state_aware.gating_enabled
+            and missing_types
+            and missing_types.issubset(already_rescued)
+        ):
+            self.state_aware.record_cache_reuse("forced_blind_rescue")
+            return analysis
+
+        rescue_decision = self.state_aware.evaluate_roi(
+            key="chat:forced_blind_rescue",
+            entity="forced_blind_rescue",
+            crop=crop,
+        )
+        if self.state_aware.should_skip_unchanged(
+            key="chat:forced_blind_rescue",
+            decision=rescue_decision,
+        ):
+            self.state_aware.record_skip("forced_blind_rescue", reason="roi_unchanged")
+            return analysis
+
         rescue_ocr = self._ocr_read(
             crop,
             mode="chat_lines",
@@ -3006,6 +3140,12 @@ class FrameParser:
         )
         rescue_text = str(rescue_ocr.text or "").strip()
         if not rescue_text:
+            self.state_aware.record_heavy_result(
+                key="chat:forced_blind_rescue",
+                entity="forced_blind_rescue",
+                value=[],
+                cacheable=False,
+            )
             return analysis
 
         rescue_parser = ChatParser()
@@ -3027,6 +3167,22 @@ class FrameParser:
             if not actor or amount is None:
                 continue
             candidates.append(dict(ev))
+        rescue_semantics = [
+            {
+                "event_type": str(ev.get("event_type") or "").strip().lower(),
+                "actor": str(ev.get("nick_resolved") or ev.get("nick_raw") or "").strip(),
+                "amount": _safe_int(ev.get("amount")),
+            }
+            for ev in candidates
+        ]
+        self.state_aware.record_heavy_result(
+            key="chat:forced_blind_rescue",
+            entity="forced_blind_rescue",
+            value=rescue_semantics,
+            # Partial rescue is unresolved: retry until the hand-local
+            # ``forced_bet_rescued_types`` contains every missing blind type.
+            cacheable=False,
+        )
         if not candidates:
             return analysis
 
@@ -3170,6 +3326,12 @@ class FrameParser:
             prof["chat_roi_warning_codes"] = list(warnings)
         frame_idx = int(self._current_frame_index)
         chat_state = self._chat_state
+        chat_change_decision = self.state_aware.evaluate_roi(
+            key="chat:main",
+            entity="chat_full_shadow",
+            crop=crop,
+        )
+        self._state_chat_decision = chat_change_decision
         chat_sig = self._coarse_signature(crop, size=(56, 18))
         prev_sig = chat_state.get("last_signature")
         last_frame = int(chat_state.get("last_frame", -1) or -1)
@@ -3206,6 +3368,14 @@ class FrameParser:
         structured_chat_active = bool(self.enable_chat_block_reconstruction and structured_chat_runtime.get("available"))
         if structured_chat_active:
             should_read = True
+        if (
+            not structured_chat_active
+            and self.state_aware.should_skip_unchanged(
+                key="chat:main",
+                decision=chat_change_decision,
+            )
+        ):
+            should_read = False
 
         def apply_cached_snapshot() -> bool:
             cached_raw = chat_state.get("chat_raw")
@@ -3238,16 +3408,22 @@ class FrameParser:
             result.parser_meta.chat_reconstruction_debug = dict(chat_state.get("chat_reconstruction_debug") or {})
             return True
 
-        if not should_read and apply_cached_snapshot():
-            result.parser_meta.chat_dual_path_debug = dict(dual_path_debug)
-            if prof is not None:
-                prof["chat_ocr_reused_cache"] = int(prof.get("chat_ocr_reused_cache", 0)) + 1
-                prof["chat_ocr_skipped_read_on_change"] = int(prof.get("chat_ocr_skipped_read_on_change", 0)) + 1
-                prof["chat_read_on_change_skipped_count"] = int(prof.get("chat_read_on_change_skipped_count", 0)) + 1
-                prof["chat_cache_reuse_count"] = int(prof.get("chat_cache_reuse_count", 0)) + 1
-            if self.debug_writer:
-                self.debug_writer.save_crop(crop, f"chat_{chat_zone_name}")
-            return
+        if not should_read:
+            if apply_cached_snapshot():
+                self.state_aware.record_skip("chat", reason="roi_unchanged")
+                result.parser_meta.chat_dual_path_debug = dict(dual_path_debug)
+                if prof is not None:
+                    prof["chat_ocr_reused_cache"] = int(prof.get("chat_ocr_reused_cache", 0)) + 1
+                    prof["chat_ocr_skipped_read_on_change"] = int(prof.get("chat_ocr_skipped_read_on_change", 0)) + 1
+                    prof["chat_read_on_change_skipped_count"] = int(prof.get("chat_read_on_change_skipped_count", 0)) + 1
+                    prof["chat_cache_reuse_count"] = int(prof.get("chat_cache_reuse_count", 0)) + 1
+                if self.debug_writer:
+                    self.debug_writer.save_crop(crop, f"chat_{chat_zone_name}")
+                return
+            # A boundary reset intentionally clears the semantic snapshot.  An
+            # unchanged visual ROI without that snapshot is unresolved, so it
+            # must be read again rather than silently yielding an empty frame.
+            should_read = True
 
         known_nicks_map = dict(chat_state.get("known_nicks_map") or {})
         analysis: Optional[Dict[str, Any]] = None
@@ -3306,6 +3482,25 @@ class FrameParser:
                     scanned_block_raw_text[block_id] = ""
                     scanned_block_raw_lines[block_id] = []
                     return []
+                block_key = f"chat:block:{block_id}"
+                block_decision = self.state_aware.evaluate_roi(
+                    key=block_key,
+                    entity="chat",
+                    crop=block_crop,
+                )
+                if self.state_aware.should_skip_unchanged(
+                    key=block_key,
+                    decision=block_decision,
+                ):
+                    cached_lines = [
+                        str(line)
+                        for line in list(self.state_aware.cached_result(block_key, []) or [])
+                    ]
+                    scanned_block_line_counts[block_id] = int(len(cached_lines))
+                    scanned_block_raw_text[block_id] = "\n".join(cached_lines)
+                    scanned_block_raw_lines[block_id] = list(cached_lines)
+                    self.state_aware.record_skip("chat", reason="roi_unchanged")
+                    return cached_lines
                 ocr_t0 = time.perf_counter()
                 ocr_result = self._ocr_read(block_crop, mode="chat_lines", entity="chat")
                 chat_ocr_elapsed_ms += (time.perf_counter() - ocr_t0) * 1000.0
@@ -3318,6 +3513,12 @@ class FrameParser:
                 scanned_block_line_counts[block_id] = int(len(lines))
                 scanned_block_raw_text[block_id] = raw
                 scanned_block_raw_lines[block_id] = list(raw_nonempty)
+                self.state_aware.record_heavy_result(
+                    key=block_key,
+                    entity="chat",
+                    value=list(lines),
+                    cacheable=True,
+                )
                 return lines
 
             reconstruction = self._chat_block_reconstructor.process_frame(
@@ -3640,6 +3841,14 @@ class FrameParser:
         if prof is not None and analysis is None and chat_ocr_elapsed_ms > 0.0:
             prof["chat_ocr_ms"] = float(prof.get("chat_ocr_ms", 0.0) or 0.0) + float(chat_ocr_elapsed_ms)
 
+        if should_read:
+            self.state_aware.record_heavy_result(
+                key="chat:main",
+                entity="chat_full_shadow",
+                value=self._chat_heavy_semantic_projection(analysis),
+                cacheable=bool(result.table_context.chat_normalized or chat_text),
+            )
+
         chat_state["last_signature"] = chat_sig
         chat_state["last_frame"] = frame_idx
 
@@ -3680,38 +3889,53 @@ class FrameParser:
             if crop is not None:
                 pot_text: Optional[str] = None
                 pot_chips: Optional[int] = None
+                pot_decision = self.state_aware.evaluate_roi(
+                    key="table:pot",
+                    entity="pot",
+                    crop=crop,
+                )
+                use_cached_pot = self.state_aware.should_skip_unchanged(
+                    key="table:pot",
+                    decision=pot_decision,
+                )
+                if use_cached_pot:
+                    cached_pot = dict(self.state_aware.cached_result("table:pot", {}) or {})
+                    pot_text = str(cached_pot.get("raw") or "") or None
+                    pot_chips = _safe_int(cached_pot.get("chips"))
+                    result.table_context.pot_bb = cached_pot.get("bb")
+                    self.state_aware.record_skip("pot", reason="roi_unchanged")
+                else:
+                    if self._should_try_vision_first():
+                        v_res = self.vision_pipeline.read_zone(
+                            zone_type="pot",
+                            zone_id="table:pot",
+                            crop=crop,
+                            frame_index=self._current_frame_index,
+                            frame_hash=self._current_frame_hash,
+                        )
+                        if v_res and v_res.ok:
+                            pot_text = v_res.raw_text
+                            pot_chips = int(v_res.value) if v_res.value is not None else None
 
-                if self._should_try_vision_first():
-                    v_res = self.vision_pipeline.read_zone(
-                        zone_type="pot",
-                        zone_id="table:pot",
-                        crop=crop,
-                        frame_index=self._current_frame_index,
-                        frame_hash=self._current_frame_hash,
-                    )
-                    if v_res and v_res.ok:
-                        pot_text = v_res.raw_text
-                        pot_chips = int(v_res.value) if v_res.value is not None else None
+                    if pot_chips is None and self._allow_classic_fallback():
+                        ocr_result = self._ocr_read(crop, mode="numeric", entity="pot")
+                        if ocr_result.text:
+                            pot_text = ocr_result.text
+                            chips = parse_chips(ocr_result.text)
+                            if chips > 0:
+                                pot_chips = chips
 
-                if pot_chips is None and self._allow_classic_fallback():
-                    ocr_result = self._ocr_read(crop, mode="numeric", entity="pot")
-                    if ocr_result.text:
-                        pot_text = ocr_result.text
-                        chips = parse_chips(ocr_result.text)
-                        if chips > 0:
-                            pot_chips = chips
-
-                if pot_chips is None and self._zone_mode() == "classic_first_then_vision":
-                    v_res = self.vision_pipeline.read_zone(
-                        zone_type="pot",
-                        zone_id="table:pot",
-                        crop=crop,
-                        frame_index=self._current_frame_index,
-                        frame_hash=self._current_frame_hash,
-                    )
-                    if v_res and v_res.ok:
-                        pot_text = v_res.raw_text
-                        pot_chips = int(v_res.value) if v_res.value is not None else None
+                    if pot_chips is None and self._zone_mode() == "classic_first_then_vision":
+                        v_res = self.vision_pipeline.read_zone(
+                            zone_type="pot",
+                            zone_id="table:pot",
+                            crop=crop,
+                            frame_index=self._current_frame_index,
+                            frame_hash=self._current_frame_hash,
+                        )
+                        if v_res and v_res.ok:
+                            pot_text = v_res.raw_text
+                            pot_chips = int(v_res.value) if v_res.value is not None else None
 
                 if pot_chips is not None and pot_chips > 0:
                     result.table_context.pot_chips = pot_chips
@@ -3719,6 +3943,22 @@ class FrameParser:
                 elif pot_text:
                     bb_val, _ = parse_number(pot_text)
                     result.table_context.pot_bb = self._normalize_bb_value(bb_val, pot_text)
+
+                if not use_cached_pot:
+                    self.state_aware.record_heavy_result(
+                        key="table:pot",
+                        entity="pot",
+                        value={
+                            "raw": pot_text,
+                            "chips": pot_chips,
+                            "bb": result.table_context.pot_bb,
+                        },
+                        cacheable=bool(
+                            pot_chips is not None
+                            or result.table_context.pot_bb is not None
+                            or pot_text
+                        ),
+                    )
 
                 if self.debug_writer:
                     self.debug_writer.save_crop(crop, "global_pot_value")
@@ -3753,44 +3993,72 @@ class FrameParser:
                 players_raw: Optional[str] = None
                 players_val: Optional[int] = None
                 players_conf = 0.0
-
-                if self._should_try_vision_first():
-                    v_res = self.vision_pipeline.read_zone(
-                        zone_type="players_left",
-                        zone_id="global:players_left",
-                        crop=crop,
-                        frame_index=self._current_frame_index,
-                        frame_hash=self._current_frame_hash,
+                players_decision = self.state_aware.evaluate_roi(
+                    key="table:players_left",
+                    entity="players_left",
+                    crop=crop,
+                )
+                use_cached_players = self.state_aware.should_skip_unchanged(
+                    key="table:players_left",
+                    decision=players_decision,
+                )
+                if use_cached_players:
+                    cached_players = dict(
+                        self.state_aware.cached_result("table:players_left", {}) or {}
                     )
-                    if v_res and v_res.ok:
-                        players_raw = v_res.raw_text
-                        players_val = int(v_res.value) if v_res.value is not None else None
-                        players_conf = 0.8 if players_val is not None else 0.0
+                    players_raw = str(cached_players.get("raw") or "") or None
+                    players_val = _safe_int(cached_players.get("value"))
+                    players_conf = float(cached_players.get("confidence") or 0.0)
+                    self.state_aware.record_skip("players_left", reason="roi_unchanged")
+                else:
+                    if self._should_try_vision_first():
+                        v_res = self.vision_pipeline.read_zone(
+                            zone_type="players_left",
+                            zone_id="global:players_left",
+                            crop=crop,
+                            frame_index=self._current_frame_index,
+                            frame_hash=self._current_frame_hash,
+                        )
+                        if v_res and v_res.ok:
+                            players_raw = v_res.raw_text
+                            players_val = int(v_res.value) if v_res.value is not None else None
+                            players_conf = 0.8 if players_val is not None else 0.0
 
-                if players_val is None and self._allow_classic_fallback():
-                    crop_ocr = self._remap_content_bbox(crop, mode="numeric")
-                    ocr_result = self._ocr_read(crop_ocr, mode="numeric", entity="players_left")
-                    players_raw = ocr_result.text or players_raw
-                    val, conf = parse_int(ocr_result.text)
-                    if val is not None:
-                        players_val = val
-                        players_conf = conf
+                    if players_val is None and self._allow_classic_fallback():
+                        crop_ocr = self._remap_content_bbox(crop, mode="numeric")
+                        ocr_result = self._ocr_read(crop_ocr, mode="numeric", entity="players_left")
+                        players_raw = ocr_result.text or players_raw
+                        val, conf = parse_int(ocr_result.text)
+                        if val is not None:
+                            players_val = val
+                            players_conf = conf
 
-                if players_val is None and self._zone_mode() == "classic_first_then_vision":
-                    v_res = self.vision_pipeline.read_zone(
-                        zone_type="players_left",
-                        zone_id="global:players_left",
-                        crop=crop,
-                        frame_index=self._current_frame_index,
-                        frame_hash=self._current_frame_hash,
-                    )
-                    if v_res and v_res.ok:
-                        players_raw = v_res.raw_text or players_raw
-                        players_val = int(v_res.value) if v_res.value is not None else None
-                        players_conf = 0.8 if players_val is not None else players_conf
+                    if players_val is None and self._zone_mode() == "classic_first_then_vision":
+                        v_res = self.vision_pipeline.read_zone(
+                            zone_type="players_left",
+                            zone_id="global:players_left",
+                            crop=crop,
+                            frame_index=self._current_frame_index,
+                            frame_hash=self._current_frame_hash,
+                        )
+                        if v_res and v_res.ok:
+                            players_raw = v_res.raw_text or players_raw
+                            players_val = int(v_res.value) if v_res.value is not None else None
+                            players_conf = 0.8 if players_val is not None else players_conf
 
                 result.tournament_context.players_left_raw = players_raw
                 result.tournament_context.players_left = players_val
+                if not use_cached_players:
+                    self.state_aware.record_heavy_result(
+                        key="table:players_left",
+                        entity="players_left",
+                        value={
+                            "raw": players_raw,
+                            "value": players_val,
+                            "confidence": players_conf,
+                        },
+                        cacheable=players_val is not None,
+                    )
                 if players_conf < CONF_MEDIUM and players_val is not None:
                     result.add_low_field("tournament_context.players_left")
                 if self.debug_writer:
@@ -3803,37 +4071,112 @@ class FrameParser:
         if pp_roi:
             crop = self._crop_roi(image, pp_roi)
             if crop is not None:
-                ocr_result = self._ocr_read(crop, mode="numeric", entity="paid_places")
-                result.tournament_context.paid_places_raw = ocr_result.text or None
-                val, conf = parse_int(ocr_result.text)
+                paid_decision = self.state_aware.evaluate_roi(
+                    key="table:paid_places",
+                    entity="paid_places",
+                    crop=crop,
+                )
+                use_cached_paid = self.state_aware.should_skip_unchanged(
+                    key="table:paid_places",
+                    decision=paid_decision,
+                )
+                if use_cached_paid:
+                    cached_paid = dict(
+                        self.state_aware.cached_result("table:paid_places", {}) or {}
+                    )
+                    paid_raw = str(cached_paid.get("raw") or "") or None
+                    val = _safe_int(cached_paid.get("value"))
+                    conf = float(cached_paid.get("confidence") or 0.0)
+                    self.state_aware.record_skip("paid_places", reason="roi_unchanged")
+                else:
+                    ocr_result = self._ocr_read(crop, mode="numeric", entity="paid_places")
+                    paid_raw = ocr_result.text or None
+                    val, conf = parse_int(ocr_result.text)
+                    self.state_aware.record_heavy_result(
+                        key="table:paid_places",
+                        entity="paid_places",
+                        value={"raw": paid_raw, "value": val, "confidence": conf},
+                        cacheable=val is not None,
+                    )
+                result.tournament_context.paid_places_raw = paid_raw
                 result.tournament_context.paid_places = val
                 if conf < CONF_MEDIUM and val is not None:
                     result.add_low_field("tournament_context.paid_places")
                 if self.debug_writer:
                     self.debug_writer.save_crop(crop, "global_paid_places")
-                    self.debug_writer.save_raw_ocr(ocr_result.text, "global_paid_places", ocr_result.confidence)
+                    self.debug_writer.save_raw_ocr(
+                        str(paid_raw or ""),
+                        "global_paid_places",
+                        float(conf),
+                    )
 
         # Tournament name
         tn_roi = self.roi_template.get_global_zone("tournament_name")
         if tn_roi:
             crop = self._crop_roi(image, tn_roi)
             if crop is not None:
-                ocr_result = self._ocr_read(crop, entity="tournament_name")
-                result.tournament_context.tournament_name_raw = ocr_result.text or None
+                name_decision = self.state_aware.evaluate_roi(
+                    key="table:tournament_name",
+                    entity="tournament_name",
+                    crop=crop,
+                )
+                use_cached_name = self.state_aware.should_skip_unchanged(
+                    key="table:tournament_name",
+                    decision=name_decision,
+                )
+                if use_cached_name:
+                    tournament_name = str(
+                        self.state_aware.cached_result("table:tournament_name", "") or ""
+                    ) or None
+                    self.state_aware.record_skip("tournament_name", reason="roi_unchanged")
+                else:
+                    ocr_result = self._ocr_read(crop, entity="tournament_name")
+                    tournament_name = ocr_result.text or None
+                    self.state_aware.record_heavy_result(
+                        key="table:tournament_name",
+                        entity="tournament_name",
+                        value=tournament_name,
+                        cacheable=bool(tournament_name),
+                    )
+                result.tournament_context.tournament_name_raw = tournament_name
                 if self.debug_writer:
                     self.debug_writer.save_crop(crop, "global_tournament_name")
-                    self.debug_writer.save_raw_ocr(ocr_result.text, "global_tournament_name", ocr_result.confidence)
+                    self.debug_writer.save_raw_ocr(
+                        str(tournament_name or ""),
+                        "global_tournament_name",
+                        0.7,
+                    )
 
         # Buy-in
         bi_roi = self.roi_template.get_global_zone("buy_in")
         if bi_roi:
             crop = self._crop_roi(image, bi_roi)
             if crop is not None:
-                ocr_result = self._ocr_read(crop, entity="buy_in")
-                result.tournament_context.buy_in_raw = ocr_result.text or None
+                buy_in_decision = self.state_aware.evaluate_roi(
+                    key="table:buy_in",
+                    entity="buy_in",
+                    crop=crop,
+                )
+                use_cached_buy_in = self.state_aware.should_skip_unchanged(
+                    key="table:buy_in",
+                    decision=buy_in_decision,
+                )
+                if use_cached_buy_in:
+                    buy_in = str(self.state_aware.cached_result("table:buy_in", "") or "") or None
+                    self.state_aware.record_skip("buy_in", reason="roi_unchanged")
+                else:
+                    ocr_result = self._ocr_read(crop, entity="buy_in")
+                    buy_in = ocr_result.text or None
+                    self.state_aware.record_heavy_result(
+                        key="table:buy_in",
+                        entity="buy_in",
+                        value=buy_in,
+                        cacheable=bool(buy_in),
+                    )
+                result.tournament_context.buy_in_raw = buy_in
                 if self.debug_writer:
                     self.debug_writer.save_crop(crop, "global_buy_in")
-                    self.debug_writer.save_raw_ocr(ocr_result.text, "global_buy_in", ocr_result.confidence)
+                    self.debug_writer.save_raw_ocr(str(buy_in or ""), "global_buy_in", 0.7)
 
     def _parse_stage(self, image: np.ndarray, result: FrameResult) -> None:
         """Parse tournament stage from banner color."""
@@ -3849,6 +4192,25 @@ class FrameParser:
             result.stage.stage_confidence = 0.0
             return
 
+        stage_decision = self.state_aware.evaluate_roi(
+            key="table:stage",
+            entity="stage",
+            crop=crop,
+        )
+        if self.state_aware.should_skip_unchanged(
+            key="table:stage",
+            decision=stage_decision,
+        ):
+            cached_stage = dict(self.state_aware.cached_result("table:stage", {}) or {})
+            result.stage.stage_color_raw = str(cached_stage.get("color") or "") or None
+            result.stage.stage_code = str(cached_stage.get("code") or "unknown")
+            result.stage.stage_confidence = float(cached_stage.get("confidence") or 0.0)
+            self.state_aware.record_skip("stage", reason="roi_unchanged")
+            if self.debug_writer:
+                self.debug_writer.save_crop(crop, "global_stage_color_banner")
+            return
+
+        self.state_aware.record_actual_read("stage")
         # Detect dominant color
         color = self._detect_banner_color(crop)
         # Empty/black banner crop in current layout -> deterministic fallback for dataset contract
@@ -3870,6 +4232,16 @@ class FrameParser:
         else:
             result.stage.stage_confidence = CONF_LOW
             result.add_low_field("stage.stage_code")
+
+        self.state_aware.record_heavy_result(
+            key="table:stage",
+            entity="stage",
+            value={
+                "color": result.stage.stage_color_raw,
+                "code": result.stage.stage_code,
+                "confidence": result.stage.stage_confidence,
+            },
+        )
 
         if self.debug_writer:
             self.debug_writer.save_crop(crop, "global_stage_color_banner")
@@ -3983,6 +4355,53 @@ class FrameParser:
             seat.confidence_low_fields.append("all")
             return seat, "unresolved"
 
+        possible_entities: List[str] = []
+        if "name" in zones:
+            possible_entities.append("nick")
+        if "stack_chips" in zones or "stack_bb" in zones:
+            possible_entities.append("stack")
+        if "action_label" in zones or "bet_amount_bb" in zones:
+            possible_entities.append("action")
+        terminal_state = self.state_aware.terminal_state(seat_no)
+        if terminal_state is not None:
+            for entity in possible_entities:
+                self.state_aware.mark_possible(entity)
+            if not self.state_aware.gating_enabled:
+                for entity in possible_entities:
+                    self.state_aware.record_shadow_skip(entity)
+            else:
+                cached = self.state_aware.cached_seat(seat_no)
+                seat.seat_active = True
+                seat.in_hand = terminal_state is SeatHandState.ALL_IN
+                seat.nick = cached.nick
+                seat.nick_raw = cached.nick
+                if cached.latest_stack is not None:
+                    if cached.stack_zone_name == "stack_bb":
+                        seat.stack_bb = float(cached.latest_stack)
+                        seat.stack_bb_raw = self._stack_value_to_text(
+                            cached.latest_stack,
+                            "stack_bb",
+                        )
+                        seat.stack_bucket = self._get_stack_bucket(float(cached.latest_stack))
+                    else:
+                        seat.stack_chips = int(round(float(cached.latest_stack)))
+                        seat.stack_chips_raw = self._stack_value_to_text(
+                            cached.latest_stack,
+                            "stack_chips",
+                        )
+                if terminal_state is SeatHandState.ALL_IN and "cards_shown" in zones:
+                    cards_crop = self._crop_roi(image, zones["cards_shown"])
+                    if cards_crop is not None and cards_crop.size > 0:
+                        seat.cards_visible = bool(np.mean(cards_crop) > 20)
+                has_stack = seat.stack_chips is not None or seat.stack_bb is not None
+                seat.confidence_score = 1.0 if seat.nick and has_stack else (0.5 if seat.nick or has_stack else 0.0)
+                for entity in possible_entities:
+                    if terminal_state is SeatHandState.FOLDED:
+                        self.state_aware.record_fold_avoided(entity)
+                    else:
+                        self.state_aware.record_skip(entity, reason="state")
+                return seat, f"{terminal_state.value}_cache"
+
         prof = self._nick_profile_frame
         frame_idx = int(self._current_frame_index)
         state = self._nick_get_state(seat_no) if self.enable_nick_temporal_cache else {}
@@ -4001,6 +4420,11 @@ class FrameParser:
                 prof["seats_total"] += 1
             crop = self._crop_roi(image, zones["name"], anchor="content")
             if crop is not None and crop.size > 0:
+                self.state_aware.evaluate_roi(
+                    key=f"seat:{seat_no}:nick",
+                    entity="nick",
+                    crop=crop,
+                )
                 if prof is not None:
                     prof["seats_with_name_crop"] += 1
                 nick_text: Optional[str] = None
@@ -4933,6 +5357,15 @@ class FrameParser:
                     nick_state_label = "resolved"
                 if self.enable_nick_temporal_cache:
                     state["last_status"] = nick_state_label
+                if ocr_calls_for_seat > 0:
+                    self.state_aware.record_heavy_result(
+                        key=f"seat:{seat_no}:nick",
+                        entity="nick",
+                        value=seat.nick,
+                        cacheable=bool(seat.nick),
+                    )
+                elif seat.nick:
+                    self.state_aware.record_cache_reuse("nick")
                 if prof is not None:
                     transition_active = bool(
                         overlay_block_active
@@ -4991,6 +5424,11 @@ class FrameParser:
         if stack_zone_name:
             crop = self._crop_roi(image, zones[stack_zone_name], anchor="content")
             if crop is not None and crop.size > 0:
+                stack_roi_decision = self.state_aware.evaluate_roi(
+                    key=f"seat:{seat_no}:stack",
+                    entity="stack",
+                    crop=crop,
+                )
                 stack_state = self._stack_get_state(seat_no)
                 curr_stack_sig = self._coarse_signature(crop, size=(24, 8))
                 prev_stack_sig = stack_state.get("last_signature")
@@ -5150,6 +5588,16 @@ class FrameParser:
                     and not overlay_release_signal
                     and not stack_changed
                 ):
+                    should_read_stack = False
+                if (
+                    self.enable_state_aware_stack_gating
+                    and self.state_aware.should_skip_unchanged(
+                    key=f"seat:{seat_no}:stack",
+                    decision=stack_roi_decision,
+                    )
+                ):
+                    if should_read_stack:
+                        self.state_aware.record_skip("stack", reason="roi_unchanged")
                     should_read_stack = False
 
                 stack_value: Optional[float] = None
@@ -5634,6 +6082,23 @@ class FrameParser:
                 if seat_active_signal:
                     stack_state["last_active_frame"] = frame_idx
                 stack_state["last_status"] = str(stack_state_label)
+                if attempted_stack_read:
+                    resolved_stack_value: Optional[float] = None
+                    if seat.stack_chips is not None:
+                        resolved_stack_value = float(seat.stack_chips)
+                    elif seat.stack_bb is not None:
+                        resolved_stack_value = float(seat.stack_bb)
+                    self.state_aware.record_heavy_result(
+                        key=f"seat:{seat_no}:stack",
+                        entity="stack",
+                        value={
+                            "zone": stack_zone_name,
+                            "value": resolved_stack_value,
+                        },
+                        cacheable=bool(stack_success and resolved_stack_value is not None),
+                    )
+                elif stack_success:
+                    self.state_aware.record_cache_reuse("stack")
 
                 if prof is not None:
                     if stack_ocr_success:
@@ -5750,6 +6215,11 @@ class FrameParser:
         if "action_label" in zones:
             crop = self._crop_roi(image, zones["action_label"], anchor="content")
             if crop is not None:
+                action_roi_decision = self.state_aware.evaluate_roi(
+                    key=f"seat:{seat_no}:action",
+                    entity="action",
+                    crop=crop,
+                )
                 action_state = self._action_get_state(seat_no)
                 curr_action_sig = self._coarse_signature(crop, size=(22, 8))
                 prev_action_sig = action_state.get("last_signature")
@@ -5779,6 +6249,13 @@ class FrameParser:
                             and action_frames_since >= self.action_force_interval
                         )
                     )
+                if self.state_aware.should_skip_unchanged(
+                    key=f"seat:{seat_no}:action",
+                    decision=action_roi_decision,
+                ):
+                    if should_read_action:
+                        self.state_aware.record_skip("action", reason="roi_unchanged")
+                    should_read_action = False
 
                 action_raw: Optional[str] = None
                 action_type: Optional[str] = None
@@ -5827,6 +6304,15 @@ class FrameParser:
 
                 action_state["last_signature"] = curr_action_sig
                 action_state["last_frame"] = frame_idx
+                if should_read_action:
+                    self.state_aware.record_heavy_result(
+                        key=f"seat:{seat_no}:action",
+                        entity="action",
+                        value=seat.parsed_action_type,
+                        cacheable=bool(seat.parsed_action_type),
+                    )
+                elif action_reused_cache:
+                    self.state_aware.record_cache_reuse("action")
                 if action_reused_cache and prof is not None:
                     prof["action_ocr_reused_cache"] = int(prof.get("action_ocr_reused_cache", 0)) + 1
 
@@ -5840,15 +6326,49 @@ class FrameParser:
         if "bet_amount_bb" in zones:
             crop = self._crop_roi(image, zones["bet_amount_bb"])
             if crop is not None:
-                ocr_result = self._ocr_read(crop, entity="action")
-                seat.sizing_bb_raw = ocr_result.text or None
-                val, conf = parse_number(ocr_result.text)
-                seat.sizing_bb = val
+                sizing_decision = self.state_aware.evaluate_roi(
+                    key=f"seat:{seat_no}:sizing",
+                    entity="action",
+                    crop=crop,
+                )
+                use_cached_sizing = self.state_aware.should_skip_unchanged(
+                    key=f"seat:{seat_no}:sizing",
+                    decision=sizing_decision,
+                )
+                if use_cached_sizing:
+                    cached_sizing = dict(
+                        self.state_aware.cached_result(f"seat:{seat_no}:sizing", {}) or {}
+                    )
+                    seat.sizing_bb_raw = str(cached_sizing.get("raw") or "") or None
+                    val = cached_sizing.get("value")
+                    seat.sizing_bb = float(val) if val is not None else None
+                    conf = float(cached_sizing.get("confidence") or 0.0)
+                    self.state_aware.record_skip("action", reason="roi_unchanged")
+                    ocr_result = None
+                else:
+                    ocr_result = self._ocr_read(crop, entity="action")
+                    seat.sizing_bb_raw = ocr_result.text or None
+                    val, conf = parse_number(ocr_result.text)
+                    seat.sizing_bb = val
+                    self.state_aware.record_heavy_result(
+                        key=f"seat:{seat_no}:sizing",
+                        entity="action",
+                        value={
+                            "raw": seat.sizing_bb_raw,
+                            "value": seat.sizing_bb,
+                            "confidence": conf,
+                        },
+                        cacheable=seat.sizing_bb is not None,
+                    )
                 if val is not None and conf < CONF_MEDIUM:
                     seat.confidence_low_fields.append("sizing_bb")
                 if self.debug_writer:
                     self.debug_writer.save_crop(crop, f"seat_{seat_no}_bet_amount_bb")
-                    self.debug_writer.save_raw_ocr(ocr_result.text, f"seat_{seat_no}_bet_amount_bb", ocr_result.confidence)
+                    self.debug_writer.save_raw_ocr(
+                        str(seat.sizing_bb_raw or ""),
+                        f"seat_{seat_no}_bet_amount_bb",
+                        float(ocr_result.confidence) if ocr_result is not None else float(conf),
+                    )
 
         # Check for shown cards
         if "cards_shown" in zones:
@@ -5881,6 +6401,24 @@ class FrameParser:
             nick_state_label = "unresolved"
         elif seat.nick and nick_state_label == "not_parsed":
             nick_state_label = "resolved"
+
+        stack_value: Optional[float] = None
+        stack_zone_for_cache = ""
+        if seat.stack_chips is not None:
+            stack_value = float(seat.stack_chips)
+            stack_zone_for_cache = "stack_chips"
+        elif seat.stack_bb is not None:
+            stack_value = float(seat.stack_bb)
+            stack_zone_for_cache = "stack_bb"
+        self.state_aware.remember_seat(
+            seat_no=seat_no,
+            nick=seat.nick,
+            nick_confidence=seat.confidence_score,
+            stack_value=stack_value,
+            stack_zone_name=stack_zone_for_cache,
+            seat_active=seat.seat_active,
+            action_type=seat.parsed_action_type,
+        )
 
         return seat, nick_state_label
 

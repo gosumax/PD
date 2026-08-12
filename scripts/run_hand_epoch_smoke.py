@@ -425,6 +425,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--transition-patch", choices=["on", "off"], default="on")
     parser.add_argument(
+        "--state-aware-mode",
+        choices=["off", "shadow", "gated"],
+        default="gated",
+        help="State-aware cache mode; shadow keeps all existing heavy reads.",
+    )
+    parser.add_argument(
         "--work-dir",
         default="",
         help="Optional ASCII directory for temporary extracted frames (system temp by default).",
@@ -458,6 +464,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         manual_seat_roi_path,
         transition_patch=args.transition_patch == "on",
     )
+    os.environ["STATE_AWARE_MODE"] = str(args.state_aware_mode)
     source = create_source_identity_from_file(
         video_path,
         stable_key=args.source_key,
@@ -522,6 +529,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         )
         parse_elapsed = time.perf_counter() - parse_started
         ocr_performance = pipeline.frame_parser.get_ocr_performance_stats()
+        state_aware_performance = pipeline.frame_parser.get_state_aware_stats()
         chat_similarity_performance = (
             pipeline.frame_parser.chat_parser.get_token_similarity_performance_stats()
         )
@@ -531,6 +539,9 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         production_digest = stable_json_sha256(production_payload)
         production_semantic_digest = stable_json_sha256(
             semantic_result_projection(production_payload)
+        )
+        production_hand_digest = stable_json_sha256(
+            semantic_result_projection(production_payload.get("hand"))
         )
         ground_truth = load_ground_truth(
             Path(args.ground_truth_json).resolve() if args.ground_truth_json else None
@@ -558,6 +569,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                 "manual_roi_path": manual_roi_path,
                 "manual_seat_roi_path": manual_seat_roi_path,
                 "transition_patch": args.transition_patch,
+                "state_aware_mode": str(args.state_aware_mode),
                 "shadow_hand_tracking": True,
                 "sampling_step_sec": float(args.step_sec),
                 "sampling_step_frames": ingest.get("step_frames"),
@@ -576,6 +588,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                 "errors": production_result.errors,
                 "sha256": production_digest,
                 "semantic_sha256": production_semantic_digest,
+                "hand_semantic_sha256": production_hand_digest,
                 "contains_shadow_fields": _contains_shadow_key(production_payload),
             },
             "shadow": compact_shadow_payload(shadow, epochs),
@@ -594,6 +607,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                 "message_occurrences": shadow.get("occurrences_in_call", 0),
                 "hand_epochs": len(epochs),
                 "ocr_profile": ocr_performance,
+                "state_aware_profile": state_aware_performance,
                 "chat_similarity_profile": chat_similarity_performance,
             },
         }
