@@ -1,4 +1,4 @@
-"""OCR Engine with real pytesseract support and stub fallback."""
+"""OCR engine with persistent native Tesseract and subprocess fallback."""
 
 from collections import Counter, OrderedDict
 from dataclasses import dataclass
@@ -9,6 +9,11 @@ import numpy as np
 import os
 import re
 import time
+
+from app.ocr.persistent_tesseract import (
+    PersistentTesseractBackend,
+    PersistentTesseractError,
+)
 
 
 # Default Tesseract path on Windows
@@ -24,7 +29,7 @@ class OCRResult:
 
 
 class OCREngine:
-    """OCR engine with pytesseract backend."""
+    """OCR engine with feature-selectable Tesseract execution backends."""
 
     _global_profile_rows: list[dict[str, Any]] = []
     _global_profile_seen_keys: Counter[tuple[str, str, tuple[int, ...], str, str]] = Counter()
@@ -33,6 +38,19 @@ class OCREngine:
         self.use_stub = use_stub
         self._tesseract_available = False
         self._pytesseract = None
+        backend_raw = os.getenv("OCR_BACKEND", "persistent").strip().lower()
+        self._backend_requested = (
+            backend_raw if backend_raw in {"subprocess", "persistent"} else "subprocess"
+        )
+        self._persistent_fallback_enabled = os.getenv(
+            "OCR_PERSISTENT_FALLBACK", "1"
+        ).strip().lower() in {"1", "true", "yes", "on"}
+        self._persistent_backend: Optional[PersistentTesseractBackend] = None
+        self._persistent_backend_error = (
+            "" if backend_raw in {"subprocess", "persistent"}
+            else f"unknown OCR_BACKEND={backend_raw!r}; using subprocess"
+        )
+        self._tesseract_path = tesseract_path or DEFAULT_TESSERACT_PATH
         self._profile_enabled = os.getenv("ENABLE_OCR_PERF_PROFILE", "0").strip().lower() in {
             "1", "true", "yes", "on"
         }
@@ -54,6 +72,11 @@ class OCREngine:
         self._profile_seen_keys = type(self)._global_profile_seen_keys
         self._profile_backend_calls_current = 0
         self._profile_backend_ms_current = 0.0
+        self._profile_backend_latencies_current: list[float] = []
+        self._profile_backend_names_current: list[str] = []
+        self._profile_process_launches_current = 0
+        self._profile_persistent_initializations_current = 0
+        self._profile_fallback_calls_current = 0
         
         if not use_stub:
             try:
@@ -61,16 +84,30 @@ class OCREngine:
                 self._pytesseract = pytesseract
                 
                 # Set tesseract path if provided or use default on Windows
-                tesseract_exe = tesseract_path or DEFAULT_TESSERACT_PATH
-                if Path(tesseract_exe).exists():
-                    pytesseract.pytesseract.tesseract_cmd = tesseract_exe
-                
-                # Test if tesseract is working
-                try:
-                    pytesseract.get_tesseract_version()
-                    self._tesseract_available = True
-                except Exception:
-                    self._tesseract_available = False
+                if Path(self._tesseract_path).exists():
+                    pytesseract.pytesseract.tesseract_cmd = self._tesseract_path
+
+                if self._backend_requested == "persistent":
+                    try:
+                        self._persistent_backend = PersistentTesseractBackend(
+                            self._tesseract_path
+                        )
+                        self._tesseract_available = True
+                    except Exception as exc:
+                        self._persistent_backend_error = str(exc)
+
+                # The persistent path proves availability by loading the DLL,
+                # avoiding a one-off Tesseract process.  The subprocess path
+                # retains the existing version probe.
+                if not self._tesseract_available and (
+                    self._backend_requested == "subprocess"
+                    or self._persistent_fallback_enabled
+                ):
+                    try:
+                        pytesseract.get_tesseract_version()
+                        self._tesseract_available = True
+                    except Exception:
+                        self._tesseract_available = False
                     
             except ImportError:
                 self._tesseract_available = False
@@ -107,6 +144,11 @@ class OCREngine:
             self._profile_seen_keys[profile_key] += 1
         self._profile_backend_calls_current = 0
         self._profile_backend_ms_current = 0.0
+        self._profile_backend_latencies_current = []
+        self._profile_backend_names_current = []
+        self._profile_process_launches_current = 0
+        self._profile_persistent_initializations_current = 0
+        self._profile_fallback_calls_current = 0
 
         cached = self._exact_cache.get(cache_key) if (self._exact_cache_enabled and cache_key is not None) else None
         if cached is not None:
@@ -195,8 +237,22 @@ class OCREngine:
         frames = {int(row["frame_index"]) for row in rows if row.get("frame_index") is not None}
         backend_calls = sum(int(row.get("backend_calls") or 0) for row in rows)
         backend_ms = sum(float(row.get("backend_ms") or 0.0) for row in rows)
+        backend_latencies: list[float] = []
+        backend_usage: Counter[str] = Counter()
+        for row in rows:
+            latencies = [float(value) for value in row.get("backend_latencies_ms") or []]
+            if not latencies and int(row.get("backend_calls") or 0) > 0:
+                mean = float(row.get("backend_ms") or 0.0) / int(row["backend_calls"])
+                latencies = [mean] * int(row["backend_calls"])
+            backend_latencies.extend(latencies)
+            backend_usage.update(str(value) for value in row.get("backend_names") or [])
+        backend_latency = summarize(backend_latencies)
         return {
             "enabled": self._profile_enabled,
+            "backend_requested": self._backend_requested,
+            "persistent_backend_available": self._persistent_backend is not None,
+            "persistent_backend_error": self._persistent_backend_error,
+            "persistent_fallback_enabled": self._persistent_fallback_enabled,
             "cache_enabled": self._exact_cache_enabled,
             "cache_max_entries": self._exact_cache_max_entries,
             "sampled_frames": len(frames),
@@ -204,6 +260,17 @@ class OCREngine:
             "backend_calls": backend_calls,
             "backend_total_ms": round(backend_ms, 3),
             "backend_mean_ms": round(backend_ms / backend_calls, 3) if backend_calls else 0.0,
+            "backend_latency": backend_latency,
+            "backend_usage": dict(sorted(backend_usage.items())),
+            "backend_process_launches": sum(
+                int(row.get("process_launches") or 0) for row in rows
+            ),
+            "persistent_engine_initializations": sum(
+                int(row.get("persistent_initializations") or 0) for row in rows
+            ),
+            "fallback_backend_calls": sum(
+                int(row.get("fallback_calls") or 0) for row in rows
+            ),
             "cache_hits": sum(1 for row in rows if bool(row.get("cache_hit"))),
             "cache_misses": sum(1 for row in rows if not bool(row.get("cache_hit"))),
             "exact_repeat_calls": sum(1 for row in rows if bool(row.get("repeated_exact"))),
@@ -242,19 +309,91 @@ class OCREngine:
                 "elapsed_ms": float(elapsed_ms),
                 "backend_calls": int(self._profile_backend_calls_current),
                 "backend_ms": float(self._profile_backend_ms_current),
+                "backend_latencies_ms": list(self._profile_backend_latencies_current),
+                "backend_names": list(self._profile_backend_names_current),
+                "process_launches": int(self._profile_process_launches_current),
+                "persistent_initializations": int(
+                    self._profile_persistent_initializations_current
+                ),
+                "fallback_calls": int(self._profile_fallback_calls_current),
                 "repeated_exact": bool(repeated_exact),
                 "cache_hit": bool(cache_hit),
             }
         )
 
     def _run_image_to_data(self, image: np.ndarray, **kwargs: Any) -> dict[str, Any]:
-        started = time.perf_counter() if self._profile_enabled else 0.0
+        def record_call(name: str, started: float, *, process_launches: int = 0) -> None:
+            if not self._profile_enabled:
+                return
+            elapsed_ms = (time.perf_counter() - started) * 1000.0
+            self._profile_backend_calls_current += 1
+            self._profile_backend_ms_current += elapsed_ms
+            self._profile_backend_latencies_current.append(elapsed_ms)
+            self._profile_backend_names_current.append(name)
+            self._profile_process_launches_current += process_launches
+
+        def run_subprocess() -> dict[str, Any]:
+            started = time.perf_counter()
+            try:
+                return self._pytesseract.image_to_data(image, **kwargs)
+            finally:
+                record_call("subprocess", started, process_launches=1)
+
+        if self._backend_requested != "persistent":
+            return run_subprocess()
+
+        persistent_error: Exception
+        if self._persistent_backend is None:
+            persistent_error = PersistentTesseractError(
+                self._persistent_backend_error or "persistent backend is unavailable"
+            )
+        else:
+            unsupported = set(kwargs) - {"output_type", "config", "lang"}
+            if unsupported:
+                persistent_error = PersistentTesseractError(
+                    f"unsupported persistent OCR options: {sorted(unsupported)}"
+                )
+            else:
+                started = time.perf_counter()
+                initializations_before = self._persistent_backend.initialization_count
+                try:
+                    data = self._persistent_backend.image_to_data(
+                        image,
+                        config=str(kwargs.get("config") or ""),
+                        lang=kwargs.get("lang"),
+                    )
+                except Exception as exc:
+                    persistent_error = exc
+                    record_call("persistent_error", started)
+                else:
+                    record_call("persistent", started)
+                    self._persistent_backend_error = ""
+                    return data
+                finally:
+                    if self._profile_enabled:
+                        self._profile_persistent_initializations_current += (
+                            self._persistent_backend.initialization_count
+                            - initializations_before
+                        )
+
+        self._persistent_backend_error = str(persistent_error)
+        if not self._persistent_fallback_enabled:
+            raise persistent_error
+        if self._profile_enabled:
+            self._profile_fallback_calls_current += 1
+        return run_subprocess()
+
+    def close(self) -> None:
+        """Release native OCR handles owned by this engine."""
+
+        if self._persistent_backend is not None:
+            self._persistent_backend.close()
+
+    def __del__(self) -> None:
         try:
-            return self._pytesseract.image_to_data(image, **kwargs)
-        finally:
-            if self._profile_enabled:
-                self._profile_backend_calls_current += 1
-                self._profile_backend_ms_current += (time.perf_counter() - started) * 1000.0
+            self.close()
+        except Exception:
+            pass
 
     def _preprocess_image(self, image_region: np.ndarray, mode: str) -> np.ndarray:
         """Preprocess image for OCR based on mode."""

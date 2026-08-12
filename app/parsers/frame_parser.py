@@ -2999,7 +2999,11 @@ class FrameParser:
         if posts_sb > 0 and posts_bb > 0:
             return analysis
 
-        rescue_ocr = self._ocr_read(crop, mode="chat_lines", entity="chat")
+        rescue_ocr = self._ocr_read(
+            crop,
+            mode="chat_lines",
+            entity="forced_blind_rescue",
+        )
         rescue_text = str(rescue_ocr.text or "").strip()
         if not rescue_text:
             return analysis
