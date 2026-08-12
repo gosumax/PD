@@ -56,6 +56,7 @@ from app.debug.debug_writer import DebugWriter
 from app.parsers.chat_parser import ChatParser
 from app.parsers.chat_reconstruction import ChatBlockReconstructor
 from app.parsers.state_aware_cache import (
+    NickIdentityDecision,
     ROIChangeDecision,
     ROIChangeState,
     SeatHandState,
@@ -682,6 +683,14 @@ class FrameParser:
             unchanged_pixel_ratio=state_unchanged_ratio,
             changed_pixel_ratio=state_changed_ratio,
         )
+        self.enable_nick_session_identity_reuse = os.getenv(
+            "ENABLE_NICK_SESSION_IDENTITY_REUSE",
+            "1",
+        ).strip().lower() in {"1", "true", "yes", "on"}
+        self.state_aware.nick_identity_production_enabled = bool(
+            self.enable_nick_session_identity_reuse
+            and self.state_aware.gating_enabled
+        )
         self.enable_state_aware_stack_gating = os.getenv(
             "ENABLE_STATE_AWARE_STACK_GATING",
             "0",
@@ -702,7 +711,11 @@ class FrameParser:
             "chat_blocks": bool(self.enable_chat_block_reconstruction),
             "chat_full_frame": not bool(self.enable_chat_block_reconstruction),
             "forced_blind_rescue": "resolved_once",
-            "nick": "existing_temporal_policy_only",
+            "nick": (
+                "session_identity_reuse"
+                if self.state_aware.nick_identity_production_enabled
+                else "existing_temporal_policy_plus_shadow_identity"
+            ),
             "stack": bool(self.enable_state_aware_stack_gating),
             "table_context": True,
             "fold_terminal": "trusted_production_boundary_only",
@@ -772,6 +785,7 @@ class FrameParser:
                 "occlusion_skip": 0,
                 "text_retry_skip": 0,
                 "no_stable_retry_suppressed": 0,
+                "session_identity": 0,
             },
             "text_call_conditions": {},
             "default_call_conditions": {},
@@ -4411,6 +4425,11 @@ class FrameParser:
         historical_candidate_reused = False
         overlay_action_hint: Optional[str] = None
         occluded_now = False
+        nick_crop_present = False
+        nick_roi_decision: Optional[ROIChangeDecision] = None
+        nick_identity_decision: Optional[NickIdentityDecision] = None
+        nick_ocr_calls_for_seat = 0
+        nick_observed_conf = 0.0
         coarse_slot = self._nick_coarse_frame if (self.enable_nick_transition_coarse_scan and self.enable_nick_transition_patch) else {}
 
         # Parse nick
@@ -4420,7 +4439,8 @@ class FrameParser:
                 prof["seats_total"] += 1
             crop = self._crop_roi(image, zones["name"], anchor="content")
             if crop is not None and crop.size > 0:
-                self.state_aware.evaluate_roi(
+                nick_crop_present = True
+                nick_roi_decision = self.state_aware.evaluate_roi(
                     key=f"seat:{seat_no}:nick",
                     entity="nick",
                     crop=crop,
@@ -4485,6 +4505,14 @@ class FrameParser:
                 coarse_global_change = bool(coarse_slot.get("global_change_detected"))
                 coarse_seat_change = bool((coarse_slot.get("seat_changes") or {}).get(seat_no, False))
                 coarse_transition_signal = bool(coarse_enabled and (coarse_seat_change or coarse_global_change))
+                nick_identity_decision = self.state_aware.evaluate_nick_identity(
+                    seat_no=seat_no,
+                    roi_decision=nick_roi_decision,
+                    crop_present=True,
+                    temporarily_occluded=occluded_now,
+                    production_new_hand=self._state_hand_changed_this_frame,
+                    credible_transition_signal=bool(coarse_seat_change),
+                )
                 transition_context = bool(
                     self.enable_nick_transition_patch
                     and (
@@ -4503,7 +4531,34 @@ class FrameParser:
                 if prof is not None and (overlay_block_active or occluded_now or overlay_recent_active or coarse_transition_signal):
                     prof["coarse_scan_transition_frames_count"] = int(prof.get("coarse_scan_transition_frames_count", 0)) + 1
 
+                production_identity_nick = self.state_aware.trusted_nick_for_seat(seat_no)
                 if (
+                    self.state_aware.nick_identity_production_enabled
+                    and nick_identity_decision is NickIdentityDecision.SAFE_REUSE
+                    and production_identity_nick is not None
+                ):
+                    nick_state_label = "session_identity_reuse"
+                    nick_text = production_identity_nick
+                    nick_conf = max(
+                        CONF_MEDIUM,
+                        float(self.state_aware.session.identity(seat_no).confidence),
+                    )
+                    if prof is not None:
+                        prof["seats_reused_from_cache"] += 1
+                    saved_calls = int(
+                        state.get(
+                            "last_ocr_call_count",
+                            2 if self.enable_nick_fast_path else 4,
+                        )
+                        or 1
+                    )
+                    self._nick_profile_save_estimate(
+                        prof,
+                        "session_identity",
+                        max(1, saved_calls),
+                    )
+
+                elif (
                     overlay_block_active
                     and not occluded_now
                     and not player_change_signal
@@ -5366,6 +5421,8 @@ class FrameParser:
                     )
                 elif seat.nick:
                     self.state_aware.record_cache_reuse("nick")
+                nick_ocr_calls_for_seat = int(ocr_calls_for_seat)
+                nick_observed_conf = float(nick_conf)
                 if prof is not None:
                     transition_active = bool(
                         overlay_block_active
@@ -5401,6 +5458,19 @@ class FrameParser:
                         prof["transition_rows"] = rows
                         if seat.nick is None:
                             prof["transition_nick_missing_count"] = int(prof.get("transition_nick_missing_count", 0)) + 1
+            else:
+                nick_roi_decision = self.state_aware.evaluate_roi(
+                    key=f"seat:{seat_no}:nick",
+                    entity="nick",
+                    crop=crop,
+                )
+                nick_identity_decision = self.state_aware.evaluate_nick_identity(
+                    seat_no=seat_no,
+                    roi_decision=nick_roi_decision,
+                    crop_present=False,
+                    temporarily_occluded=False,
+                    production_new_hand=self._state_hand_changed_this_frame,
+                )
             if prof is not None:
                 elapsed_ms = (time.perf_counter() - nick_t0) * 1000.0
                 prof["nick_total_ms"] += elapsed_ms
@@ -6419,6 +6489,24 @@ class FrameParser:
             seat_active=seat.seat_active,
             action_type=seat.parsed_action_type,
         )
+        if nick_identity_decision is not None and nick_roi_decision is not None:
+            self.state_aware.observe_nick_identity(
+                seat_no=seat_no,
+                decision=nick_identity_decision,
+                roi_decision=nick_roi_decision,
+                baseline_nick=seat.nick if nick_ocr_calls_for_seat > 0 else None,
+                confidence=nick_observed_conf,
+                ocr_calls=nick_ocr_calls_for_seat,
+                seat_active=seat.seat_active,
+                has_stack=bool(seat.stack_chips is not None or seat.stack_bb is not None),
+                temporarily_occluded=bool(
+                    occluded_now
+                    or nick_state_label in {"occluded", "overlay_retry_deferred"}
+                ),
+                seat_disappeared=not nick_crop_present,
+                production_new_hand=self._state_hand_changed_this_frame,
+                known_nicks=list(self._chat_state.get("players_from_chat") or []),
+            )
 
         return seat, nick_state_label
 

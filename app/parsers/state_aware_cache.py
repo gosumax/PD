@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
+from difflib import SequenceMatcher
 from enum import Enum
 import hashlib
 import json
@@ -56,6 +57,16 @@ class StateAwareMode(str, Enum):
             return cls.SHADOW
 
 
+class NickIdentityDecision(str, Enum):
+    """Conservative session-identity decision evaluated beside production."""
+
+    READ = "READ"
+    SAFE_REUSE = "SAFE_REUSE"
+    RETRY_UNRESOLVED = "RETRY_UNRESOLVED"
+    POSSIBLE_OCCUPANT_CHANGE = "POSSIBLE_OCCUPANT_CHANGE"
+    TEMPORARILY_OCCLUDED = "TEMPORARILY_OCCLUDED"
+
+
 @dataclass(frozen=True)
 class ROIChangeDecision:
     state: ROIChangeState
@@ -75,10 +86,37 @@ class SeatHandCache:
 
 
 @dataclass
+class SeatOccupantIdentity:
+    """Shadow/session identity state; deliberately independent of HandCache."""
+
+    trusted_nick: str | None = None
+    confidence: float = 0.0
+    stable_hits: int = 0
+    status: str = "unresolved"
+    read_frames: int = 0
+    last_seen_frame: int | None = None
+    last_read_frame: int | None = None
+    empty_hits: int = 0
+    previously_empty: bool = False
+    pending_nick: str | None = None
+    pending_hits: int = 0
+    pending_first_frame: int | None = None
+    pending_first_decision: NickIdentityDecision | None = None
+    pending_first_roi_state: ROIChangeState | None = None
+    pending_first_hand_generation: int | None = None
+    last_decision: NickIdentityDecision | None = None
+    last_roi_decision: ROIChangeDecision | None = None
+
+
+@dataclass
 class SessionCache:
     seat_nicks: dict[int, str] = field(default_factory=dict)
     seat_nick_confidence: dict[int, float] = field(default_factory=dict)
+    seat_identities: dict[int, SeatOccupantIdentity] = field(default_factory=dict)
     table_values: dict[str, Any] = field(default_factory=dict)
+
+    def identity(self, seat_no: int) -> SeatOccupantIdentity:
+        return self.seat_identities.setdefault(int(seat_no), SeatOccupantIdentity())
 
 
 @dataclass
@@ -105,6 +143,8 @@ class ROICacheEntry:
 
 class StateAwareParserCache:
     """Own parser cache lifecycles, state gates, and validation counters."""
+
+    _NICK_TRANSITION_MIN_HITS = 3
 
     _TERMINAL_EVENT_TYPES = {
         "fold": SeatHandState.FOLDED,
@@ -140,6 +180,11 @@ class StateAwareParserCache:
         self._hand_resets = 0
         self._fold_avoided: Counter[str] = Counter()
         self._validation_examples: list[dict[str, Any]] = []
+        self._nick_identity_counts: Counter[str] = Counter()
+        self._nick_identity_decisions: Counter[str] = Counter()
+        self._nick_identity_examples: list[dict[str, Any]] = []
+        self._nick_transition_examples: list[dict[str, Any]] = []
+        self.nick_identity_production_enabled = False
 
     @property
     def gating_enabled(self) -> bool:
@@ -148,6 +193,374 @@ class StateAwareParserCache:
     def begin_frame(self, frame_index: int) -> None:
         self._frame_index = int(frame_index)
         self._frames_seen.add(self._frame_index)
+
+    @staticmethod
+    def _valid_identity_nick(nick: str | None) -> str | None:
+        value = str(nick or "").strip()
+        if not (4 <= len(value) <= 18):
+            return None
+        if not any(ch.isalpha() for ch in value):
+            return None
+        return value
+
+    @staticmethod
+    def _same_identity_nick(left: str | None, right: str | None) -> bool:
+        left_key = "".join(ch for ch in str(left or "").casefold() if ch.isalnum())
+        right_key = "".join(ch for ch in str(right or "").casefold() if ch.isalnum())
+        if not left_key or not right_key:
+            return False
+        if left_key == right_key:
+            return True
+        shorter, longer = sorted((left_key, right_key), key=len)
+        if len(shorter) >= 5 and shorter in longer:
+            return True
+        return SequenceMatcher(None, left_key, right_key, autojunk=False).ratio() >= 0.72
+
+    @classmethod
+    def _roster_identity_nick(
+        cls,
+        candidate: str | None,
+        known_nicks: Iterable[str] | None,
+    ) -> str | None:
+        value = cls._valid_identity_nick(candidate)
+        if value is None:
+            return None
+        if known_nicks is None:
+            return value
+        matches = [
+            known
+            for raw in known_nicks
+            if (known := cls._valid_identity_nick(raw)) is not None
+            and cls._same_identity_nick(value, known)
+        ]
+        if not matches:
+            return None
+        value_key = "".join(ch for ch in value.casefold() if ch.isalnum())
+        return max(
+            matches,
+            key=lambda known: SequenceMatcher(
+                None,
+                value_key,
+                "".join(ch for ch in known.casefold() if ch.isalnum()),
+                autojunk=False,
+            ).ratio(),
+        )
+
+    def evaluate_nick_identity(
+        self,
+        *,
+        seat_no: int,
+        roi_decision: ROIChangeDecision,
+        crop_present: bool,
+        temporarily_occluded: bool,
+        production_new_hand: bool,
+        credible_transition_signal: bool = False,
+    ) -> NickIdentityDecision:
+        """Evaluate a session-level nick decision without mutating parser output."""
+
+        identity = self.session.identity(seat_no)
+        trusted = self._valid_identity_nick(identity.trusted_nick)
+        if temporarily_occluded:
+            decision = NickIdentityDecision.TEMPORARILY_OCCLUDED
+        elif identity.status == "empty":
+            decision = NickIdentityDecision.READ
+        elif not crop_present:
+            decision = (
+                NickIdentityDecision.POSSIBLE_OCCUPANT_CHANGE
+                if trusted
+                else NickIdentityDecision.RETRY_UNRESOLVED
+            )
+        elif trusted is None or identity.status != "trusted":
+            decision = (
+                NickIdentityDecision.READ
+                if identity.read_frames == 0
+                else NickIdentityDecision.RETRY_UNRESOLVED
+            )
+        elif identity.pending_nick or identity.empty_hits:
+            # One different valid OCR result is not yet a transition, but it
+            # (or one empty observation) must force confirmation instead of
+            # freezing the old identity.
+            decision = NickIdentityDecision.POSSIBLE_OCCUPANT_CHANGE
+        elif (
+            credible_transition_signal
+            or roi_decision.state is not ROIChangeState.UNCHANGED
+        ):
+            decision = NickIdentityDecision.POSSIBLE_OCCUPANT_CHANGE
+        else:
+            # UNCHANGED is necessary but not sufficient: the session identity
+            # must also be trusted, occupied, present, and free of reset state.
+            decision = NickIdentityDecision.SAFE_REUSE
+
+        identity.last_decision = decision
+        identity.last_roi_decision = roi_decision
+        self._nick_identity_decisions[decision.value] += 1
+        if decision is NickIdentityDecision.SAFE_REUSE:
+            self._nick_identity_counts["nick_safe_reuses"] += 1
+            if production_new_hand:
+                self._nick_identity_counts["nick_hand_boundary_safe_reuses"] += 1
+        elif decision is NickIdentityDecision.POSSIBLE_OCCUPANT_CHANGE:
+            self._nick_identity_counts["nick_possible_occupant_changes"] += 1
+        elif decision is NickIdentityDecision.TEMPORARILY_OCCLUDED:
+            self._nick_identity_counts["nick_temporary_occlusions"] += 1
+        return decision
+
+    def trusted_nick_for_seat(self, seat_no: int) -> str | None:
+        identity = self.session.identity(seat_no)
+        if identity.status != "trusted":
+            return None
+        return self._valid_identity_nick(identity.trusted_nick)
+
+    def _record_nick_identity_example(self, payload: Mapping[str, Any]) -> None:
+        if len(self._nick_identity_examples) >= 50:
+            return
+        self._nick_identity_examples.append(dict(payload))
+
+    def _record_nick_transition_example(self, payload: Mapping[str, Any]) -> None:
+        if len(self._nick_transition_examples) >= 30:
+            return
+        self._nick_transition_examples.append(dict(payload))
+
+    def _confirm_empty_identity(
+        self,
+        *,
+        seat_no: int,
+        identity: SeatOccupantIdentity,
+        decision: NickIdentityDecision,
+        roi_decision: ROIChangeDecision,
+        production_new_hand: bool,
+    ) -> None:
+        old_nick = identity.trusted_nick
+        if old_nick is None or identity.status == "empty":
+            return
+        identity.trusted_nick = None
+        identity.confidence = 0.0
+        identity.stable_hits = 0
+        identity.status = "empty"
+        identity.previously_empty = True
+        identity.pending_nick = None
+        identity.pending_hits = 0
+        if self.nick_identity_production_enabled:
+            self.session.seat_nicks.pop(int(seat_no), None)
+            self.session.seat_nick_confidence.pop(int(seat_no), None)
+        self._nick_identity_counts["nick_true_occupant_transitions"] += 1
+        if decision is NickIdentityDecision.SAFE_REUSE:
+            self._nick_identity_counts["nick_transition_false_negatives"] += 1
+        payload = {
+                "kind": "occupied_to_empty",
+                "frame_index": self._frame_index,
+                "seat_no": int(seat_no),
+                "cached_nick_before": old_nick,
+                "baseline_nick": None,
+                "candidate_decision": decision.value,
+                "roi_state": roi_decision.state.value,
+                "seat_state": SeatHandState.EMPTY.value,
+                "hand_generation": int(self.hand.generation),
+                "production_new_hand": bool(production_new_hand),
+                "previously_empty": False,
+                "became_occupied": False,
+                "seat_disappeared": False,
+                "different_valid_nick": False,
+                "confidence": 0.0,
+                "stable_hits": 0,
+            }
+        self._record_nick_identity_example(payload)
+        self._record_nick_transition_example(payload)
+
+    def observe_nick_identity(
+        self,
+        *,
+        seat_no: int,
+        decision: NickIdentityDecision,
+        roi_decision: ROIChangeDecision,
+        baseline_nick: str | None,
+        confidence: float,
+        ocr_calls: int,
+        seat_active: bool,
+        has_stack: bool,
+        temporarily_occluded: bool,
+        seat_disappeared: bool,
+        production_new_hand: bool,
+        known_nicks: Iterable[str] | None = None,
+    ) -> None:
+        """Validate the candidate against production OCR and update shadow identity."""
+
+        seat_no = int(seat_no)
+        identity = self.session.identity(seat_no)
+        identity.last_seen_frame = self._frame_index
+        calls = max(0, int(ocr_calls))
+        if calls:
+            identity.read_frames += 1
+            identity.last_read_frame = self._frame_index
+            self._nick_identity_counts["nick_ocr_calls"] += calls
+            if decision is NickIdentityDecision.RETRY_UNRESOLVED:
+                self._nick_identity_counts["nick_unresolved_retries"] += calls
+            elif decision is NickIdentityDecision.POSSIBLE_OCCUPANT_CHANGE:
+                self._nick_identity_counts["nick_visual_change_rereads"] += calls
+            if production_new_hand:
+                self._nick_identity_counts["nick_hand_boundary_rereads"] += calls
+            if decision is NickIdentityDecision.SAFE_REUSE:
+                self._nick_identity_counts["nick_shadow_would_skip_ocr_calls"] += calls
+                self._nick_identity_counts["nick_shadow_would_skip_ocr_frames"] += 1
+
+        valid_nick = self._valid_identity_nick(baseline_nick)
+        trusted_before = self._valid_identity_nick(identity.trusted_nick)
+        different_valid_nick = bool(
+            valid_nick
+            and trusted_before
+            and not self._same_identity_nick(valid_nick, trusted_before)
+        )
+        confirmed_transition = False
+        transition_false_negative = False
+        became_occupied = False
+
+        explicit_empty = bool(
+            not seat_active
+            and not has_stack
+            and valid_nick is None
+            and not temporarily_occluded
+            and not seat_disappeared
+        )
+        if explicit_empty:
+            identity.empty_hits += 1
+            # Two consecutive empty observations avoid turning one OCR/stack
+            # miss or action overlay into a destructive identity reset.
+            if identity.empty_hits >= 2:
+                self._confirm_empty_identity(
+                    seat_no=seat_no,
+                    identity=identity,
+                    decision=decision,
+                    roi_decision=roi_decision,
+                    production_new_hand=production_new_hand,
+                )
+        else:
+            identity.empty_hits = 0
+
+        confident_actual_nick = valid_nick if float(confidence) >= 0.45 else None
+        roster_nick = self._roster_identity_nick(confident_actual_nick, known_nicks)
+        if confident_actual_nick is not None and roster_nick is None and known_nicks is not None:
+            self._nick_identity_counts["nick_uncorroborated_candidates"] += 1
+            if trusted_before and not self._same_identity_nick(
+                confident_actual_nick,
+                trusted_before,
+            ):
+                if self._same_identity_nick(identity.pending_nick, confident_actual_nick):
+                    identity.pending_hits += 1
+                else:
+                    identity.pending_nick = confident_actual_nick
+                    identity.pending_hits = 1
+                    identity.pending_first_frame = self._frame_index
+                    identity.pending_first_decision = decision
+                    identity.pending_first_roi_state = roi_decision.state
+                    identity.pending_first_hand_generation = int(self.hand.generation)
+        # A production temporal hint may itself be based on a single OCR read
+        # plus cached frame reuse.  It is telemetry only and can never create
+        # or replace a trusted session identity.
+        identity_evidence_nick = roster_nick
+        if identity_evidence_nick is not None:
+            if trusted_before is None:
+                identity.status = "unresolved"
+                if self._same_identity_nick(identity.pending_nick, identity_evidence_nick):
+                    identity.pending_hits += 1
+                else:
+                    identity.pending_nick = identity_evidence_nick
+                    identity.pending_hits = 1
+                if identity.pending_hits >= 2:
+                    became_occupied = bool(identity.previously_empty or identity.status == "empty")
+                    identity.trusted_nick = identity_evidence_nick
+                    identity.confidence = float(confidence)
+                    identity.stable_hits = identity.pending_hits
+                    identity.status = "trusted"
+                    identity.pending_nick = None
+                    identity.pending_hits = 0
+                    self._nick_identity_counts["nick_first_resolutions"] += 1
+                    if became_occupied:
+                        self._nick_identity_counts["nick_true_occupant_transitions"] += 1
+                        identity.previously_empty = False
+            elif self._same_identity_nick(identity_evidence_nick, trusted_before):
+                if decision is NickIdentityDecision.POSSIBLE_OCCUPANT_CHANGE:
+                    self._nick_identity_counts["nick_transition_false_positives"] += 1
+                if valid_nick and valid_nick != trusted_before:
+                    self._nick_identity_counts["nick_visual_noise"] += 1
+                if identity.pending_nick and not self._same_identity_nick(
+                    identity.pending_nick,
+                    trusted_before,
+                ):
+                    self._nick_identity_counts["nick_visual_noise"] += 1
+                identity.pending_nick = None
+                identity.pending_hits = 0
+                identity.pending_first_frame = None
+                identity.pending_first_decision = None
+                identity.pending_first_roi_state = None
+                identity.pending_first_hand_generation = None
+                identity.status = "trusted"
+                identity.confidence = max(float(confidence), identity.confidence)
+                identity.stable_hits += 1
+            else:
+                if self._same_identity_nick(identity.pending_nick, identity_evidence_nick):
+                    identity.pending_hits += 1
+                else:
+                    if identity.pending_nick:
+                        self._nick_identity_counts["nick_visual_noise"] += 1
+                    identity.pending_nick = identity_evidence_nick
+                    identity.pending_hits = 1
+                    identity.pending_first_frame = self._frame_index
+                    identity.pending_first_decision = decision
+                    identity.pending_first_roi_state = roi_decision.state
+                    identity.pending_first_hand_generation = int(self.hand.generation)
+                if identity.pending_hits >= self._NICK_TRANSITION_MIN_HITS:
+                    first_decision = identity.pending_first_decision or decision
+                    transition_false_negative = first_decision is NickIdentityDecision.SAFE_REUSE
+                    identity.trusted_nick = identity_evidence_nick
+                    identity.confidence = float(confidence)
+                    identity.stable_hits = identity.pending_hits
+                    identity.status = "trusted"
+                    identity.pending_nick = None
+                    identity.pending_hits = 0
+                    if self.nick_identity_production_enabled:
+                        self.session.seat_nicks[seat_no] = identity_evidence_nick
+                        self.session.seat_nick_confidence[seat_no] = float(confidence)
+                    confirmed_transition = True
+                    self._nick_identity_counts["nick_true_occupant_transitions"] += 1
+                    if transition_false_negative:
+                        self._nick_identity_counts["nick_transition_false_negatives"] += 1
+
+        if (
+            calls
+            or decision is not NickIdentityDecision.SAFE_REUSE
+            or different_valid_nick
+            or confirmed_transition
+            or became_occupied
+        ):
+            payload = {
+                    "kind": (
+                        "true_transition"
+                        if confirmed_transition
+                        else "observation"
+                    ),
+                    "frame_index": self._frame_index,
+                    "seat_no": seat_no,
+                    "cached_nick_before": trusted_before,
+                    "baseline_nick": valid_nick,
+                    "candidate_decision": decision.value,
+                    "roi_state": roi_decision.state.value,
+                    "roi_mean_delta": round(float(roi_decision.mean_delta), 7),
+                    "roi_changed_pixel_ratio": round(float(roi_decision.changed_pixel_ratio), 7),
+                    "seat_state": self.hand.seat(seat_no).state.value,
+                    "hand_generation": int(self.hand.generation),
+                    "production_new_hand": bool(production_new_hand),
+                    "previously_empty": bool(identity.previously_empty),
+                    "became_occupied": bool(became_occupied),
+                    "seat_disappeared": bool(seat_disappeared),
+                    "different_valid_nick": bool(different_valid_nick),
+                    "confidence": round(float(confidence), 4),
+                    "stable_hits": int(identity.stable_hits),
+                    "temporarily_occluded": bool(temporarily_occluded),
+                    "ocr_calls": calls,
+                    "transition_false_negative": bool(transition_false_negative),
+                }
+            self._record_nick_identity_example(payload)
+            if confirmed_transition or became_occupied:
+                self._record_nick_transition_example(payload)
 
     @staticmethod
     def _representation(crop: np.ndarray | None) -> np.ndarray | None:
@@ -505,6 +918,51 @@ class StateAwareParserCache:
             },
             "session_seat_nicks": {
                 str(seat_no): nick for seat_no, nick in sorted(self.session.seat_nicks.items())
+            },
+            "nick_identity_validator": {
+                "shadow_only": not bool(self.nick_identity_production_enabled),
+                "decisions": {
+                    decision.value: int(self._nick_identity_decisions.get(decision.value, 0))
+                    for decision in NickIdentityDecision
+                },
+                **{
+                    key: int(self._nick_identity_counts.get(key, 0))
+                    for key in (
+                        "nick_ocr_calls",
+                        "nick_first_resolutions",
+                        "nick_unresolved_retries",
+                        "nick_safe_reuses",
+                        "nick_visual_change_rereads",
+                        "nick_possible_occupant_changes",
+                        "nick_true_occupant_transitions",
+                        "nick_transition_false_negatives",
+                        "nick_transition_false_positives",
+                        "nick_temporary_occlusions",
+                        "nick_visual_noise",
+                        "nick_hand_boundary_rereads",
+                        "nick_hand_boundary_safe_reuses",
+                        "nick_uncorroborated_candidates",
+                        "nick_shadow_would_skip_ocr_calls",
+                        "nick_shadow_would_skip_ocr_frames",
+                    )
+                },
+                "seats": {
+                    str(seat_no): {
+                        "trusted_nick": identity.trusted_nick,
+                        "confidence": round(float(identity.confidence), 4),
+                        "stable_hits": int(identity.stable_hits),
+                        "status": identity.status,
+                        "read_frames": int(identity.read_frames),
+                        "last_seen_frame": identity.last_seen_frame,
+                        "last_read_frame": identity.last_read_frame,
+                        "previously_empty": bool(identity.previously_empty),
+                        "pending_nick": identity.pending_nick,
+                        "pending_hits": int(identity.pending_hits),
+                    }
+                    for seat_no, identity in sorted(self.session.seat_identities.items())
+                },
+                "examples": list(self._nick_identity_examples),
+                "transition_examples": list(self._nick_transition_examples),
             },
             "entities": entity_payload,
             "fold_gating_avoided": dict(sorted(self._fold_avoided.items())),
