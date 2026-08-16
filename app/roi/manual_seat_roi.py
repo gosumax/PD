@@ -17,7 +17,14 @@ from app.roi.manual_table_roi import (
 DEFAULT_MANUAL_SEAT_ROI_PATH = Path("config/manual_seat_roi_8max_1920x1080.json")
 SUPPORTED_RESOLUTION = (1920, 1080)
 SUPPORTED_SEATS = 8
-SUPPORTED_ZONE_NAMES = ("stack_chips", "action_label", "bet_amount_bb")
+SUPPORTED_ZONE_NAMES = (
+    "stack_chips",
+    "action_label",
+    "bet_amount_bb",
+    "action_bet",
+    "showdown_status",
+    "showdown_info_bar",
+)
 
 
 def seat_key(seat_no: int) -> str:
@@ -125,7 +132,7 @@ def apply_manual_seat_roi_to_template(
     template: ROITemplate,
     rois: Mapping[int, Mapping[str, Tuple[int, int, int, int]]],
 ) -> int:
-    """Patch in-memory template seats with manual stack/action coords."""
+    """Patch in-memory template seats with manual seat-zone coordinates."""
     if not rois:
         return 0
     updated = 0

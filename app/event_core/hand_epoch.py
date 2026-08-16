@@ -38,6 +38,7 @@ class HandBoundaryReason(str, Enum):
     """Explainable structural reasons understood by the shadow tracker."""
 
     EXPLICIT_HAND_START = "explicit_hand_start"
+    HAND_NUMBER_CHANGE = "hand_number_change"
     FORCED_BET_CYCLE = "forced_bet_cycle"
     INCOMPLETE_FORCED_BET_PREFIX = "incomplete_forced_bet_prefix"
     PREVIOUS_HAND_CLOSED = "previous_hand_closed"

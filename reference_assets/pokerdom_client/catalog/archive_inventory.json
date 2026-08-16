@@ -1,0 +1,89 @@
+﻿[
+    {
+        "source_path":  "C:\\Program Files (x86)\\Pokerdom.com\\cache\\animations\\packed\\c14-13a7af113975e.zip",
+        "copied_path":  "D:\\Проэкты\\PARSER PD NEW\\reference_assets\\pokerdom_client\\raw\\cache\\animations\\packed\\c14-13a7af113975e.zip",
+        "entries":  [
+                        {
+                            "name":  "audio/",
+                            "size":  0,
+                            "compressed_size":  0
+                        },
+                        {
+                            "name":  "audio/appearance.wav",
+                            "size":  759210,
+                            "compressed_size":  455052
+                        },
+                        {
+                            "name":  "audio/disapearance.wav",
+                            "size":  88890,
+                            "compressed_size":  54703
+                        },
+                        {
+                            "name":  "config.json",
+                            "size":  662,
+                            "compressed_size":  170
+                        },
+                        {
+                            "name":  "desktop.json",
+                            "size":  3407,
+                            "compressed_size":  746
+                        },
+                        {
+                            "name":  "main.atlas",
+                            "size":  5790,
+                            "compressed_size":  1122
+                        },
+                        {
+                            "name":  "main.json",
+                            "size":  540145,
+                            "compressed_size":  114259
+                        },
+                        {
+                            "name":  "main.png",
+                            "size":  543944,
+                            "compressed_size":  537603
+                        },
+                        {
+                            "name":  "mobile.json",
+                            "size":  3442,
+                            "compressed_size":  750
+                        }
+                    ]
+    },
+    {
+        "source_path":  "C:\\Program Files (x86)\\Pokerdom.com\\cache\\animations\\packed\\c14-807169fa368e.zip",
+        "copied_path":  "D:\\Проэкты\\PARSER PD NEW\\reference_assets\\pokerdom_client\\raw\\cache\\animations\\packed\\c14-807169fa368e.zip",
+        "entries":  [
+                        {
+                            "name":  "audio/",
+                            "size":  0,
+                            "compressed_size":  0
+                        },
+                        {
+                            "name":  "audio/start.wav",
+                            "size":  93580,
+                            "compressed_size":  55958
+                        },
+                        {
+                            "name":  "config.json",
+                            "size":  46,
+                            "compressed_size":  46
+                        },
+                        {
+                            "name":  "main.atlas",
+                            "size":  367,
+                            "compressed_size":  194
+                        },
+                        {
+                            "name":  "main.json",
+                            "size":  4716,
+                            "compressed_size":  962
+                        },
+                        {
+                            "name":  "main.png",
+                            "size":  32694,
+                            "compressed_size":  32078
+                        }
+                    ]
+    }
+]

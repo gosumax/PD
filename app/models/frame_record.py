@@ -22,6 +22,14 @@ class ParserMeta(BaseModel):
     chat_dual_path_debug: Dict[str, Any] = Field(default_factory=dict)
     chat_reconstruction_debug: Dict[str, Any] = Field(default_factory=dict)
     manual_roi_debug: Dict[str, Any] = Field(default_factory=dict)
+    hand_number_debug: Dict[str, Any] = Field(default_factory=dict)
+    ante_debug: Dict[str, Any] = Field(default_factory=dict)
+    pot_debug: Dict[str, Any] = Field(default_factory=dict)
+    visual_cards_debug: Dict[str, Any] = Field(default_factory=dict)
+    # Calibrated per-seat chip-sizing observations.  These boxes never classify
+    # action types; local numeric OCR runs only after a cheap temporal change.
+    action_bet_debug: Dict[str, Any] = Field(default_factory=dict)
+    showdown_overlay_debug: Dict[str, Any] = Field(default_factory=dict)
 
 
 class TableContext(BaseModel):
@@ -33,9 +41,34 @@ class TableContext(BaseModel):
     layout_code: str = "default_single_table"
     table_size_max: int = 8
     table_size_current: Optional[int] = None
+    # pot_chips remains the compatibility alias for the top PokerDom "Bank"
+    # observation.  Core parsing/math uses the explicit *_chips fields only.
     pot_bb: Optional[float] = None
-    pot_chips: Optional[int] = None  # New: pot in chips
+    pot_chips: Optional[int] = None
+    pot_top_raw_text: Optional[str] = None
+    pot_top_observed_chips: Optional[int] = None
+    pot_top_confidence: float = 0.0
+    pot_top_status: str = "UNAVAILABLE"
+    pot_center_raw_text: Optional[str] = None
+    pot_center_observed_chips: Optional[int] = None
+    pot_center_confidence: float = 0.0
+    pot_center_status: str = "UNAVAILABLE"
+    central_roi_semantic_mode: str = "ANTE"
+    central_roi_checkpoint_due: bool = False
+    central_roi_ocr_performed: bool = False
+    pot_observation_street: Optional[str] = None
+    pot_observation_round_closed: bool = False
     hero_cards: List[str] = Field(default_factory=list)
+    street: str = "preflop"
+    flop_present: bool = False
+    turn_present: bool = False
+    river_present: bool = False
+    board: List[str] = Field(default_factory=list)
+    flop: List[str] = Field(default_factory=list)
+    turn: Optional[str] = None
+    river: Optional[str] = None
+    board_confidence: float = 0.0
+    board_source: Optional[str] = None
     # Chat-first fields
     chat_raw: Optional[str] = None
     chat_normalized: Optional[str] = None
@@ -60,6 +93,17 @@ class TableContext(BaseModel):
     chat_pattern_stats: Dict[str, int] = Field(default_factory=dict)
     chat_events: List[Dict] = Field(default_factory=list)
     hand_id: Optional[str] = None
+    hand_number_raw: Optional[str] = None
+    hand_number: Optional[str] = None
+    hand_number_roi_changed: Optional[bool] = None
+    hand_number_boundary_emitted: bool = False
+    hand_number_boundary_frame_index: Optional[int] = None
+    ante_visible: Optional[bool] = None
+    ante_amount: Optional[int] = None
+    ante_confidence: float = 0.0
+    ante_status: str = "UNAVAILABLE"
+    ante_observed_frame_index: Optional[int] = None
+    ante_observed_timestamp_sec: Optional[float] = None
     seat_map: Dict[int, str] = Field(default_factory=dict)  # seat_no -> player_name
     players_from_chat: List[str] = Field(default_factory=list)
 
@@ -98,6 +142,11 @@ class SeatInfo(BaseModel):
     # New fields (stack in chips) - preferred for chat-first
     stack_chips_raw: Optional[str] = None
     stack_chips: Optional[int] = None
+    seat_state: str = "ACTIVE"
+    stack_visible: Optional[bool] = None
+    stack_trusted: bool = False
+    stack_state_reason: Optional[str] = None
+    sitout_evidence: Dict[str, Any] = Field(default_factory=dict)
     seat_active: bool = False
     in_hand: Optional[bool] = None
     has_dealer_button: Optional[bool] = None
@@ -112,6 +161,7 @@ class SeatInfo(BaseModel):
     cards_parsed: Optional[List[str]] = None
     confidence_score: float = 0.0
     confidence_low_fields: List[str] = Field(default_factory=list)
+    occluded_rois: List[str] = Field(default_factory=list)
 
 
 class ShownCardInfo(BaseModel):
@@ -121,6 +171,46 @@ class ShownCardInfo(BaseModel):
     cards_parsed: Optional[List[str]] = None
     source_type: str = "unknown"  # showdown, voluntary_show, unknown
     confidence: float = 0.0
+    player: Optional[str] = None
+    frame_index: Optional[int] = None
+    hand_number: Optional[str] = None
+    source: str = "visual_card_asset_match"
+
+
+class ShowdownOverlayObservation(BaseModel):
+    """Visual/OCR evidence from one per-seat PokerDom showdown overlay."""
+
+    seat_no: int
+    player: Optional[str] = None
+    frame_index: int
+    timestamp_sec: Optional[float] = None
+    hand_epoch_id: Optional[str] = None
+    hand_number: Optional[str] = None
+    state: str
+    raw_status_ocr: str = ""
+    normalized_status: str = ""
+    raw_info_bar_ocr: str = ""
+    normalized_info_bar: str = ""
+    hand_class: Optional[str] = None
+    displayed_hand_description: Optional[str] = None
+    equity_percent: Optional[int] = None
+    split_marker: bool = False
+    winner_marker: bool = False
+    showing_marker: bool = False
+    overlay_visual_confidence: float = 0.0
+    status_ocr_confidence: float = 0.0
+    info_ocr_confidence: float = 0.0
+    ocr_confidence: float = 0.0
+    source_rois: Dict[str, List[int]] = Field(default_factory=dict)
+    occurrence_id: str
+    first_frame_index: int
+    last_frame_index: int
+    stable_frames: int = 1
+    is_new_occurrence: bool = True
+    cards_read_triggered: bool = False
+    cards_confirmed: bool = False
+    cards: List[str] = Field(default_factory=list)
+    visual_features: Dict[str, Any] = Field(default_factory=dict)
 
 
 class ConfidenceInfo(BaseModel):
@@ -145,6 +235,7 @@ class FrameResult(BaseModel):
     stage: StageInfo = Field(default_factory=StageInfo)
     seats: List[SeatInfo] = Field(default_factory=list)
     shown_cards: List[ShownCardInfo] = Field(default_factory=list)
+    showdown_overlays: List[ShowdownOverlayObservation] = Field(default_factory=list)
     confidence: ConfidenceInfo = Field(default_factory=ConfidenceInfo)
     debug: DebugInfo = Field(default_factory=DebugInfo)
 

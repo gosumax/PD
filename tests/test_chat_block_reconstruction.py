@@ -124,6 +124,49 @@ def test_new_message_with_small_ocr_variation_is_not_dropped_as_seen() -> None:
     assert "[11:35] @ hero cta5ut ante 60" not in list(second.get("dropped_as_seen_messages") or [])
 
 
+def test_visible_street_row_keeps_occurrence_id_across_ocr_and_card_drift() -> None:
+    reconstructor = ChatBlockReconstructor(min_bottom_scan_blocks=1)
+    block = ChatBlock(block_id="b1", x1=0, y1=0, x2=100, y2=40, order_index=1)
+
+    first = reconstructor.process_frame(
+        frame_index=1100,
+        blocks=[block],
+        read_block_lines=lambda _b: ["[23:06] @ Pasnaérca Onon |"],
+    )
+    second = reconstructor.process_frame(
+        frame_index=1120,
+        blocks=[block],
+        read_block_lines=lambda _b: ["[23:06] @ Pasgaétca Onon 2 @lJe[4 a] |"],
+    )
+
+    first_ids = list(first.get("reconstructed_message_occurrence_ids") or [])
+    second_ids = list(second.get("reconstructed_message_occurrence_ids") or [])
+    assert len(first_ids) == len(second_ids) == 1
+    assert first_ids[0] == second_ids[0]
+    assert list(second.get("new_messages") or []) == []
+
+
+def test_visible_turn_row_keeps_occurrence_id_across_teepx_ocr_drift() -> None:
+    reconstructor = ChatBlockReconstructor(min_bottom_scan_blocks=1)
+    block = ChatBlock(block_id="b1", x1=0, y1=0, x2=100, y2=40, order_index=1)
+
+    first = reconstructor.process_frame(
+        frame_index=2540,
+        blocks=[block],
+        read_block_lines=lambda _b: ["[23:07] @ Pasnaétca Tépu |"],
+    )
+    second = reconstructor.process_frame(
+        frame_index=2560,
+        blocks=[block],
+        read_block_lines=lambda _b: ["[23:07] @ Pasgaétca Téepx HO@[52]4+] Ae]"],
+    )
+
+    assert first["reconstructed_message_occurrence_ids"] == second[
+        "reconstructed_message_occurrence_ids"
+    ]
+    assert list(second.get("new_messages") or []) == []
+
+
 def test_valid_forced_bet_prefix_survives_reconstruction_order() -> None:
     reconstructor = ChatBlockReconstructor(min_bottom_scan_blocks=1)
     blocks = [
@@ -383,4 +426,369 @@ def test_forced_bet_token_normalization_does_not_rewrite_unrelated_text() -> Non
         "[11:35] @ user late registration closes at 60",
         "[11:35] @ user status update",
     ]
+
+
+def _single_block_frame(
+    reconstructor: ChatBlockReconstructor,
+    frame_index: int,
+    lines: list[str],
+) -> dict[str, object]:
+    block = ChatBlock(
+        block_id="b1", x1=0, y1=0, x2=200, y2=80, order_index=1
+    )
+    return reconstructor.process_frame(
+        frame_index=frame_index,
+        blocks=[block],
+        read_block_lines=lambda _block: list(lines),
+    )
+
+
+def test_same_fold_overlay_across_three_frames_is_one_logical_occurrence() -> None:
+    reconstructor = ChatBlockReconstructor(min_bottom_scan_blocks=1)
+    rows = [
+        _single_block_frame(reconstructor, 1, ["[11:35] @ hero c6pacbisaet"]),
+        _single_block_frame(reconstructor, 2, ["[11:35] @ hero cépacbigaer"]),
+        _single_block_frame(reconstructor, 3, ["[11:35] @ hero c6pacbipaet"]),
+    ]
+
+    assert [len(list(row.get("new_messages") or [])) for row in rows] == [1, 0, 0]
+    occurrence_ids = [
+        list(row.get("reconstructed_message_occurrence_ids") or [])[0]
+        for row in rows
+    ]
+    assert len(set(occurrence_ids)) == 1
+
+
+def test_same_call_overlay_across_three_frames_is_one_logical_occurrence() -> None:
+    reconstructor = ChatBlockReconstructor(min_bottom_scan_blocks=1)
+    rows = [
+        _single_block_frame(reconstructor, 1, ["[11:35] @ hero cOpacbiBaet"]),
+        _single_block_frame(reconstructor, 2, ["[11:35] @ hero copacbipaet"]),
+        _single_block_frame(reconstructor, 3, ["[11:35] @ hero cOpacbigaet"]),
+    ]
+
+    assert [len(list(row.get("new_messages") or [])) for row in rows] == [1, 0, 0]
+
+
+def test_same_raise_overlay_across_three_frames_is_one_logical_occurrence() -> None:
+    reconstructor = ChatBlockReconstructor(min_bottom_scan_blocks=1)
+    rows = [
+        _single_block_frame(reconstructor, 1, ["[11:35] @ hero nosbiwaer go 7 500"]),
+        _single_block_frame(reconstructor, 2, ["[11:35] @ hero nosbiwaet po 7500"]),
+        _single_block_frame(reconstructor, 3, ["[11:35] @ hero nospiwaer go 7 500"]),
+    ]
+
+    assert [len(list(row.get("new_messages") or [])) for row in rows] == [1, 0, 0]
+
+
+def test_h3_visible_all_in_raise_ocr_drift_is_one_logical_occurrence() -> None:
+    reconstructor = ChatBlockReconstructor(min_bottom_scan_blocks=1)
+    lines = [
+        "[23:07] M linkinil nosbiwaert ao 79 592 u uaerT | Ba-6aHK",
+        "[23:07] @ linkinil nostiwaet po 79 592 vu upet Ba-6aHK |",
+        "[23:07] @ linkinil nopbiwaet go 79 592 u uget Ba-6aHK",
+        "[23:07] @ linkinil noppiwaet go 79 592 unger Ba-6aHK",
+        "[23:07] @ linkinil noebwaer go 79 592 u uger Ba-6aHK",
+    ]
+    rows = [
+        _single_block_frame(reconstructor, frame, [line])
+        for frame, line in zip((2280, 2420, 2460, 2520, 2540), lines)
+    ]
+
+    assert [len(list(row.get("new_messages") or [])) for row in rows] == [1, 0, 0, 0, 0]
+    occurrence_ids = [
+        list(row.get("reconstructed_message_occurrence_ids") or [])[0]
+        for row in rows
+    ]
+    assert len(set(occurrence_ids)) == 1
+    assert [
+        list(row.get("reconstructed_message_occurrence_first_frame_indices") or [])[0]
+        for row in rows
+    ] == [2280, 2280, 2280, 2280, 2280]
+
+
+def test_late_semantic_upgrade_keeps_original_occurrence_frame() -> None:
+    reconstructor = ChatBlockReconstructor(min_bottom_scan_blocks=1)
+    weak = _single_block_frame(
+        reconstructor,
+        2280,
+        ["[23:07] @ easybro nosbiwaer no S OOO"],
+    )
+    upgraded = _single_block_frame(
+        reconstructor,
+        2420,
+        ["[23:07] @ easybro nosbiwaer no 7 500"],
+    )
+
+    assert len(list(weak.get("new_messages") or [])) == 1
+    assert list(upgraded.get("new_messages") or []) == [
+        "[23:07] @ easybro nosbiwaer no 7 500"
+    ]
+    assert list(weak.get("new_message_occurrence_ids") or []) == list(
+        upgraded.get("new_message_occurrence_ids") or []
+    )
+    assert list(
+        upgraded.get("new_message_occurrence_first_frame_indices") or []
+    ) == [2280]
+
+
+def test_same_actor_and_amount_after_visual_absence_is_distinct_occurrence() -> None:
+    reconstructor = ChatBlockReconstructor(min_bottom_scan_blocks=1)
+    first = _single_block_frame(
+        reconstructor, 100, ["[23:07] @ hero nosbiwaer go 7 500"]
+    )
+    _single_block_frame(reconstructor, 120, [])
+    second = _single_block_frame(
+        reconstructor, 140, ["[23:07] @ hero nosbiwaer go 7 500"]
+    )
+
+    assert list(first.get("new_message_occurrence_ids") or []) != list(
+        second.get("new_message_occurrence_ids") or []
+    )
+    assert list(first.get("new_message_occurrence_first_frame_indices") or []) == [100]
+    assert list(second.get("new_message_occurrence_first_frame_indices") or []) == [140]
+
+
+def test_visible_payout_and_return_rows_each_emit_once() -> None:
+    reconstructor = ChatBlockReconstructor(min_bottom_scan_blocks=1)
+    first = _single_block_frame(
+        reconstructor,
+        1,
+        [
+            "[23:08] @ ibra05ru nonyyaet o6patHo' HeypaBHeHHyto CTaBKy 2 500",
+            "[23:08] Mibra05ru spinrppisaet 18350 u3 rnaBHoro banka",
+        ],
+    )
+    drifted = _single_block_frame(
+        reconstructor,
+        2,
+        [
+            "[23:08] @ ibraO5ru nonyuaet o6patHo HeypaBHeHHyt0 CTaBKy 2500",
+            "[23:08] @ ibraO5ru sbinrppipaet 18 350 u3 rnaBHoro banka",
+        ],
+    )
+
+    assert len(list(first.get("new_messages") or [])) == 2
+    assert list(drifted.get("new_messages") or []) == []
+    assert len(set(first.get("reconstructed_message_occurrence_ids") or [])) == 2
+
+
+def test_split_pot_rows_are_distinct_payout_occurrences() -> None:
+    reconstructor = ChatBlockReconstructor(min_bottom_scan_blocks=1)
+    result = _single_block_frame(
+        reconstructor,
+        1,
+        [
+            "[23:07] @ easybro sbinrppisaet 189919 u3 rnaBHoro banka",
+            "[23:07] @ easybro sbinrppisaet 35838 u3 6aHka #1",
+        ],
+    )
+
+    assert len(list(result.get("new_messages") or [])) == 2
+    assert len(set(result.get("new_message_occurrence_ids") or [])) == 2
+
+
+def test_overlay_disappearance_then_reappearance_is_a_new_occurrence() -> None:
+    reconstructor = ChatBlockReconstructor(min_bottom_scan_blocks=1)
+    first = _single_block_frame(reconstructor, 1, ["[11:35] @ hero c6pacbisaet"])
+    absent = _single_block_frame(reconstructor, 2, [])
+    second = _single_block_frame(reconstructor, 3, ["[11:35] @ hero c6pacbisaet"])
+
+    assert len(list(first.get("new_messages") or [])) == 1
+    assert list(absent.get("new_messages") or []) == []
+    assert len(list(second.get("new_messages") or [])) == 1
+    assert list(first.get("new_message_occurrence_ids") or []) != list(
+        second.get("new_message_occurrence_ids") or []
+    )
+
+
+def test_legal_returned_action_sequence_is_preserved() -> None:
+    reconstructor = ChatBlockReconstructor(min_bottom_scan_blocks=1)
+    _single_block_frame(
+        reconstructor,
+        1,
+        [
+            "[11:35] @ actor_a nosbiwaer go 5 000",
+            "[11:35] @ actor_b nosbiwaer go 7 500",
+        ],
+    )
+    returned_call = _single_block_frame(
+        reconstructor,
+        2,
+        [
+            "[11:35] @ actor_a nosbiwaet po 5 000",
+            "[11:35] @ actor_b nosbiwaer go 7 500",
+            "[11:35] @ actor_a cOpacbiBaet",
+        ],
+    )
+    returned_raise = _single_block_frame(
+        reconstructor,
+        3,
+        [
+            "[11:35] @ actor_a nosbiwaet po 5 000",
+            "[11:35] @ actor_b nosbiwaer go 7 500",
+            "[11:35] @ actor_a cOpacbiBaet",
+            "[11:35] @ actor_b nosbiwaer go 10 000",
+            "[11:35] @ actor_a nosbiwaer go 15 000",
+        ],
+    )
+
+    assert list(returned_call.get("new_messages") or []) == [
+        "[11:35] @ actor_a cOpacbiBaet"
+    ]
+    assert list(returned_raise.get("new_messages") or []) == [
+        "[11:35] @ actor_b nosbiwaer go 10 000",
+        "[11:35] @ actor_a nosbiwaer go 15 000",
+    ]
+
+
+def test_different_actors_with_same_action_are_distinct_occurrences() -> None:
+    reconstructor = ChatBlockReconstructor(min_bottom_scan_blocks=1)
+    _single_block_frame(reconstructor, 1, ["[11:35] @ actor_a c6pacbisaet"])
+    second = _single_block_frame(
+        reconstructor,
+        2,
+        [
+            "[11:35] @ actor_a c6pacbigaer",
+            "[11:35] @ actor_b c6pacbisaet",
+        ],
+    )
+
+    assert list(second.get("new_messages") or []) == [
+        "[11:35] @ actor_b c6pacbisaet"
+    ]
+
+
+def test_fold_to_call_ocr_confusion_reuses_visible_occurrence() -> None:
+    reconstructor = ChatBlockReconstructor(min_bottom_scan_blocks=1)
+    _single_block_frame(reconstructor, 1, ["[11:35] @ easybro c6pacbisaet"])
+    confused = _single_block_frame(
+        reconstructor, 2, ["[11:35] @easybro cOpacbiBaet"]
+    )
+
+    assert list(confused.get("new_messages") or []) == []
+    assert int(confused.get("stale_overlay_suppressed_count") or 0) == 1
+    assert list(confused.get("occurrence_diagnostics") or [])[0]["code"] == (
+        "ACTION_STALE_OVERLAY_SUPPRESSED"
+    )
+
+
+def test_actor_digit_letter_ocr_drift_reuses_visible_occurrence() -> None:
+    reconstructor = ChatBlockReconstructor(min_bottom_scan_blocks=1)
+    _single_block_frame(reconstructor, 1, ["[11:35] @ ibra05ru c6pacbisaet"])
+    drifted = _single_block_frame(
+        reconstructor, 2, ["[11:35] @ ibra0Sru c6pacbigaet"]
+    )
+
+    assert list(drifted.get("new_messages") or []) == []
+
+
+def test_actor_strong_internal_ocr_match_keeps_fold_call_in_one_occurrence() -> None:
+    reconstructor = ChatBlockReconstructor(min_bottom_scan_blocks=1)
+    _single_block_frame(reconstructor, 1, ["[11:35] @ gosumax c6pacbisaet"])
+    confused = _single_block_frame(
+        reconstructor, 2, ["[11:35] @ qosumax cOpacbigaet"]
+    )
+
+    assert list(confused.get("new_messages") or []) == []
+    assert int(confused.get("stale_overlay_suppressed_count") or 0) == 1
+
+
+def test_weak_persistent_action_gets_one_later_recognition_upgrade() -> None:
+    reconstructor = ChatBlockReconstructor(min_bottom_scan_blocks=1)
+    weak = _single_block_frame(
+        reconstructor, 1, ["[11:35] @ gosumax craemt 10 258"]
+    )
+    clear = _single_block_frame(
+        reconstructor, 2, ["[11:35] @ qosumax crasut 10 258"]
+    )
+    weak_again = _single_block_frame(
+        reconstructor, 3, ["[11:35] @ gosumax craemt 10 258"]
+    )
+    clear_again = _single_block_frame(
+        reconstructor, 4, ["[11:35] @ gosumax craeut 10 258"]
+    )
+
+    assert list(weak.get("new_messages") or []) == [
+        "[11:35] @ gosumax craemt 10 258"
+    ]
+    assert list(clear.get("new_messages") or []) == [
+        "[11:35] @ qosumax crasut 10 258"
+    ]
+    assert int(clear.get("occurrence_recognition_upgrade_count") or 0) == 1
+    assert list(weak_again.get("new_messages") or []) == []
+    assert list(clear_again.get("new_messages") or []) == []
+
+
+def test_h2_observed_hand_boundary_makes_all_forced_rows_new_occurrences() -> None:
+    reconstructor = ChatBlockReconstructor(min_bottom_scan_blocks=1)
+    _single_block_frame(
+        reconstructor,
+        540,
+        [
+            "[23:05] @ easybro ctasut ante 300",
+            "[23:05] @ ibra05ru ctasut big blind 2 500",
+        ],
+    )
+    h2_rows = [
+        "[23:05] @ Haunnaetca Hopaa pyka #2836677885",
+        "[23:05] @ damir6635 crasnt ante 300",
+        "[23:05] @ veteran51 ctasut ante 300",
+        "[23:05] @ gosumax crasmt ante 300",
+        "[23:05] @ ibra05ru ctasut ante 300",
+        "[23:05] @ linkinil ctasut ante 300",
+        "[23:05] @ bsstxt ctasut ante 300",
+        "[23:05] @ zwing79 ctasut ante 300",
+        "[23:05] @ easybro ctasut ante 300",
+        "[23:05] @ ibra05ru ctasut small blind 1 250",
+        "[23:05] @ linkinil ctasut big blind 2 500",
+    ]
+
+    h2 = _single_block_frame(reconstructor, 560, h2_rows)
+
+    assert list(h2.get("new_messages") or []) == h2_rows
+    assert len(set(h2.get("new_message_occurrence_ids") or [])) == len(h2_rows)
+
+
+def test_same_visible_hand_marker_ocr_drift_does_not_create_new_hand_occurrence() -> None:
+    reconstructor = ChatBlockReconstructor(min_bottom_scan_blocks=1)
+    first = _single_block_frame(
+        reconstructor,
+        560,
+        ["[23:05] @ Haunnaetca Hopaa pyka #2836677885"],
+    )
+    drifted = _single_block_frame(
+        reconstructor,
+        780,
+        ["[23:05] @ Haynnaetca Hopan pyka #2836677885"],
+    )
+
+    assert len(list(first.get("new_messages") or [])) == 1
+    assert list(drifted.get("new_messages") or []) == []
+    assert list(first.get("reconstructed_message_occurrence_ids") or []) == list(
+        drifted.get("reconstructed_message_occurrence_ids") or []
+    )
+
+
+def test_new_street_and_different_amount_preserve_real_later_actions() -> None:
+    reconstructor = ChatBlockReconstructor(min_bottom_scan_blocks=1)
+    _single_block_frame(
+        reconstructor,
+        1340,
+        [
+            "[23:06] @ Pasaaetca Onon [2h Jd 4c]",
+            "[23:06] @ linkinil genaet yex",
+            "[23:06] @ gosumax crasut 10 258",
+        ],
+    )
+    turn_rows = [
+        "[23:06] @ Pasaaetca Tepu [9h]",
+        "[23:06] @ linkinil genaet yex",
+        "[23:06] @ qosumax crasut29192uuoeT Ba-6aHK",
+    ]
+
+    turn = _single_block_frame(reconstructor, 1460, turn_rows)
+
+    assert list(turn.get("new_messages") or []) == turn_rows
+    assert ChatBlockReconstructor._action_occurrence_anchor(turn_rows[-1])[-1] == 29_192
 

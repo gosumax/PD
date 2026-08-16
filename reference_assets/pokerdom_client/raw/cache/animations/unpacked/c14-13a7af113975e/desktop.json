@@ -1,0 +1,96 @@
+{
+"skeleton": {
+	"hash": "I/T7osR/4TRS+U0dTLb1hWsEowU",
+	"spine": "3.8.99",
+	"x": -800,
+	"y": -656,
+	"width": 1600,
+	"height": 1312,
+	"images": "./images/",
+	"audio": ""
+},
+"bones": [
+	{ "name": "root" },
+	{ "name": "Game", "parent": "root" },
+	{ "name": "controlsArea", "parent": "Game", "color": "00e3ffff" },
+	{ "name": "seatsArea", "parent": "Game", "color": "ffde00ff" },
+	{ "name": "tableArea", "parent": "Game", "color": "4cff54ff" }
+],
+"slots": [
+	{ "name": "BombPot_BG_Carpet_Desktop", "bone": "root" },
+	{ "name": "BombPot_BG_Table_Desktop", "bone": "tableArea" },
+	{ "name": "BombPot_BG_Avatars_Desktop", "bone": "seatsArea" },
+	{ "name": "BombPot_BG_Controls_Desktop", "bone": "controlsArea" }
+],
+"skins": [],
+"animations": {
+	"appearance": {
+		"bones": {
+			"tableArea": {
+				"translate": [
+					{ "time": 0.2333, "curve": 0.32, "c2": 0.32, "c3": 0.75 },
+					{ "time": 0.3333, "y": -12, "curve": 0.25, "c3": 0.67, "c4": 0.66 },
+					{ "time": 0.4333, "y": 2, "curve": 0.42, "c2": 0.4, "c3": 0.75 },
+					{ "time": 0.5333, "y": -6, "curve": 0.25, "c3": 0.632, "c4": 0.62 },
+					{ "time": 0.6333, "y": 1, "curve": 0.25, "c3": 0.75 },
+					{ "time": 0.7, "y": -2, "curve": 0.25, "c3": 0.75 },
+					{ "time": 0.7667 }
+				],
+				"scale": [
+					{ "time": 2.5333, "curve": 0.466, "c2": 0.52, "c3": 0.75 },
+					{ "time": 2.6333, "x": 0.9, "y": 0.9, "curve": 0.25, "c3": 0.65, "c4": 0.65 },
+					{ "time": 2.7333, "x": 1.05, "y": 1.05, "curve": 0.25, "c3": 0.75 },
+					{ "time": 2.8333, "x": 0.98, "y": 0.98, "curve": 0.25, "c3": 0.75 },
+					{ "time": 2.9333, "x": 1.01, "y": 1.01, "curve": 0.25, "c3": 0.75 },
+					{ "time": 3, "x": 0.995, "y": 0.995, "curve": 0.25, "c3": 0.75 },
+					{ "time": 3.0667 }
+				]
+			},
+			"seatsArea": {
+				"scale": [
+					{ "time": 0.2667, "curve": 0.263, "c2": 0.27, "c3": 0.75 },
+					{ "time": 0.3667, "x": 1.02, "y": 1.02, "curve": 0.25, "c3": 0.75 },
+					{ "time": 0.4667, "x": 0.99, "y": 0.99, "curve": 0.25, "c3": 0.75 },
+					{ "time": 0.5667, "x": 1.005, "y": 1.005, "curve": 0.25, "c3": 0.75 },
+					{ "time": 0.6333, "x": 0.998, "y": 0.998, "curve": 0.25, "c3": 0.75 },
+					{ "time": 0.7, "curve": "stepped" },
+					{ "time": 2.6, "curve": 0.191, "c2": 0.47, "c3": 0.75 },
+					{
+						"time": 2.7333,
+						"x": 1.2,
+						"y": 1.2,
+						"curve": 0.309,
+						"c2": 0.02,
+						"c3": 0.887,
+						"c4": 0.99
+					},
+					{ "time": 2.9, "x": 0.95, "y": 0.95, "curve": 0.25, "c3": 0.75 },
+					{ "time": 3.0667, "x": 1.04, "y": 1.04, "curve": 0.25, "c3": 0.75 },
+					{ "time": 3.2 }
+				]
+			},
+			"controlsArea": {
+				"translate": [
+					{ "time": 0.3, "curve": 0.32, "c2": 0.32, "c3": 0.75 },
+					{ "time": 0.4, "y": -12, "curve": 0.25, "c3": 0.67, "c4": 0.66 },
+					{ "time": 0.5, "y": 2, "curve": 0.42, "c2": 0.4, "c3": 0.75 },
+					{ "time": 0.6, "y": -6, "curve": 0.25, "c3": 0.632, "c4": 0.62 },
+					{ "time": 0.7, "y": 1, "curve": 0.25, "c3": 0.75 },
+					{ "time": 0.7667, "y": -2, "curve": 0.25, "c3": 0.75 },
+					{ "time": 0.8333 }
+				],
+				"scale": [
+					{ "time": 2.6667, "curve": 0.273, "c2": 0.27, "c3": 0.75 },
+					{ "time": 2.8, "x": 1.05, "y": 1.05, "curve": 0.25, "c3": 0.75 },
+					{ "time": 2.9, "x": 0.98, "y": 0.98, "curve": 0.25, "c3": 0.75 },
+					{ "time": 3, "x": 1.015, "y": 1.015, "curve": 0.252, "c2": 0.01, "c3": 0.75 },
+					{ "time": 3.1 }
+				]
+			}
+		},
+		"drawOrder": [
+			{ "time": 3.3667 }
+		]
+	}
+}
+}

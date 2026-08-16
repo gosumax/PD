@@ -14,7 +14,7 @@ import signal
 import subprocess
 import sys
 import time
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 import cv2
 
@@ -541,6 +541,7 @@ def extract_keyframes_for_chunk(
     end_sec: float,
     step_sec: float,
     anchor_start_sec: float,
+    progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
 ) -> Dict[str, Any]:
     if step_sec <= 0:
         raise ValueError("step_sec must be > 0")
@@ -578,6 +579,16 @@ def extract_keyframes_for_chunk(
                 }
             )
             key_idx += 1
+            if progress_callback is not None:
+                try:
+                    progress_callback({
+                        "stage": "decode",
+                        "sample_ordinal": int(key_idx),
+                        "source_frame_index": int(frame_idx),
+                        "source_timestamp_sec": float(frame_idx) / float(fps),
+                    })
+                except Exception:
+                    pass
         frame_idx += 1
 
     cap.release()

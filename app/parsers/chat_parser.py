@@ -21,6 +21,7 @@ from difflib import SequenceMatcher
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from app.models.hand_record import ChatEvent, HandAction, Street
+from app.poker.forced_blinds import contamination_matches, is_valid_blind_value
 
 
 _AMOUNT_PATTERN = r"(?P<amount>\d[\d\s.,]*)"
@@ -31,12 +32,12 @@ _TIMESTAMP_LINE_START_RE = re.compile(r"^\s*\[?\d{1,2}[:°В°]\d{2}\]?\s*", re.
 _LEADING_TIMESTAMP_PREFIX_RE = re.compile(r"^(?:\[?\d{1,2}[:°В°]\d{2}\]\s*[@©]?\s*)+", re.IGNORECASE)
 _EVENT_BOUNDARY_RE = re.compile(
     r"(?<=[\]\,\)])\s+(?=(?:[#\[]?\d+\s*)?(?:[^\s,:;]{2,24}\s+)?"
-    r"(?:став|cta|sta|ра[з3]да|razda|начина|nachin|уравн|conac|copac|call|повыш|raise|nob|"
-    r"сбрас|fold|чек|check|олл|all|выигр|bbik|win|показ|show|не\s+показ|рук|ruka|hand|ante|анте|блайнд|blind))",
+    r"(?:став|cta|sta|crasu|ра[з3]да|razda|начина|nachin|ha[uyimn]|уравн|conac|copac|call|ypas|повыш|raise|nob|nop[bp]|"
+    r"сбрас|fold|чек|check|[qgaper]ena|олл|all|выигр|bbik|win|показ|show|не\s+показ|рук|ruka|pyk|hand|ante|анте|блайнд|blind))",
     re.IGNORECASE,
 )
 _EVENT_ANCHOR_HINT_RE = re.compile(
-    r"(?:став|cta|ante|блайнд|blind|уравн|call|повыш|raise|сбрас|fold|чек|check|олл|all|"
+    r"(?:став|cta|crasu|ante|блайнд|blind|уравн|call|ypas|повыш|raise|nop[bp]|сбрас|fold|чек|check|[qgaper]ena|олл|all|"
     r"выигр|win|показ|show|разда|начина|рук|ruka|hand|join|leave|вне\s+игр|back\s+in|time\s+bank)",
     re.IGNORECASE,
 )
@@ -143,17 +144,21 @@ class ChatParser:
             "ruka",
             "став",
             "stav",
+            "crasu",
             "блайнд",
             "blind",
             "ante",
             "уравн",
             "call",
+            "ypas",
             "повыш",
             "raise",
+            "nopp",
             "сбрас",
             "fold",
             "чек",
             "check",
+            "gena",
             "выигр",
             "vyigr",
             "bbik",
@@ -294,6 +299,10 @@ class ChatParser:
                 "eorpeibaet",
                 "eburpbieaert",
                 "eburpbieaet",
+                "sbinrppipaer",
+                "sbinrppisaet",
+                "spinrppibaet",
+                "spinrppisaet",
             ),
             "показывает": (
                 "показывает",
@@ -320,7 +329,14 @@ class ChatParser:
             "олл-ин": ("оллин", "олл", "allin", "all"),
             "получает": ("получает", "poluch", "returned", "nonyyaer", "nonyyaet", "nonyuaer", "nonyuaet"),
             "обратно": ("обратно", "obrat", "return", "o6patho", "o6patno", "obpatho", "obpatno"),
-            "неуравненную": ("неуравненную", "neuravn", "uncalled", "heypabhehhyto", "heypabhehhyio"),
+            "неуравненную": (
+                "неуравненную",
+                "neuravn",
+                "uncalled",
+                "heypabhehhyto",
+                "heypabhehhyio",
+                "heypabhehhyt0",
+            ),
             "ставку": ("ставку", "stavk"),
             "главного": ("главного", "glavn", "main", "fnabhoro", "tnashoro", "tnasnoro", "rnavhoro"),
             "побочного": ("побочного", "poboch", "side"),
@@ -383,7 +399,7 @@ class ChatParser:
         }
         self._line_class_poker_semantic_re = re.compile(
             r"(?:"
-            r"став|cta|stav|блайнд|blind|анте|ante|уравн|call|повыш|raise|сбрас|fold|чек|check|"
+            r"став|cta|stav|crasu|блайнд|blind|анте|ante|уравн|call|ypas|повыш|raise|nop[bp]|сбрас|fold|чек|check|[qgaper]ena\w*\s+[vuy4]e[xk]|"
             r"олл|all[-\s]?in|показ|show|не\s+показ|выигр|win|bbik|банк|pot|неуравн|uncalled|"
             r"флоп|flop|терн|turn|ривер|river|разда|pas|onon|tepu|pueep|рук|hand|"
             r"уров|level\s+up|blinds?\s*\d|ante\s*[:\-]?\s*\d"
@@ -396,9 +412,15 @@ class ChatParser:
             re.IGNORECASE,
         )
         self._line_class_winner_or_return_re = re.compile(
-            r"(?:выигр\w*|vyigr\w*|bbik\w*|win\w*|collected|"
+            r"(?:выигр\w*|vyigr\w*|bbik\w*|win\w*|collected|s?bi[nm]rpp\w*|s?pi[nm]rpp\w*|"
             r"uncalled\s+bet\s+returned|неуравн\w+\s+(?:ставк\w+|bet)|получ\w+\s+(?:обрат\w+|bet)|"
             r"(?:из|from)\s+(?:главн\w+|main\s+pot|побоч\w+|side\s+pot)|банк\w*|pot\b)",
+            re.IGNORECASE,
+        )
+        self._line_class_strong_winner_or_return_re = re.compile(
+            r"(?:выигр\w*|vyigr\w*|bbik\w*|win\w*|collected|s?bi[nm]rpp\w*|s?pi[nm]rpp\w*|"
+            r"uncalled\s+bet\s+returned|неуравн\w+\s+(?:ставк\w+|bet)|получ\w+\s+(?:обрат\w+|bet)|"
+            r"(?:из|from)\s+(?:главн\w+|main\s+pot|побоч\w+|side\s+pot))",
             re.IGNORECASE,
         )
         self._line_class_uncalled_re = re.compile(
@@ -406,7 +428,7 @@ class ChatParser:
             re.IGNORECASE,
         )
         self._line_class_action_re = re.compile(
-            r"(?:став|cta|stav|блайнд|blind|анте|ante|уравн|call|повыш|raise|сбрас|fold|чек|check|"
+            r"(?:став|cta|stav|crasu|блайнд|blind|анте|ante|уравн|call|ypas|повыш|raise|nop[bp]|сбрас|fold|чек|check|[qgaper]ena\w*\s+[vuy4]e[xk]|"
             r"олл|all[-\s]?in|показ|show|не\s+показ|нов\w+\s+рук\w+|new\s+hand|"
             r"уров\w+\s+повыш\w*|level\s+up|blinds?\s*\d|ante\s*[:\-]?\s*\d)",
             re.IGNORECASE,
@@ -913,8 +935,11 @@ class ChatParser:
             target_rank = self._street_rank(street)
             if target_rank <= 0:
                 continue
-            if target_rank < current_rank:
-                continue
+            # A chat snapshot may start with the tail of the previous hand.  In
+            # that case ``current_street`` can still be turn/river when the
+            # first flop marker of the next hand becomes visible.  Do not drop
+            # that observation here: HandAssembler owns hand-scoped street
+            # progression and rejects genuinely stale/backward markers.
             key = (str(event_type), str(line_hash))
             if key in emitted_street_hint_keys:
                 continue
@@ -1070,12 +1095,31 @@ class ChatParser:
     ) -> Dict[str, Any]:
         line = str(normalized_line or "").strip()
         low = line.lower()
+        raw_low = re.sub(r"\s+", " ", str(raw_line or "").lower()).strip()
         if not line:
             return {
                 "line_class": _LINE_CLASS_UNKNOWN,
                 "line_class_reason": "empty_line",
                 "line_class_confidence": 1.0,
                 "noise_subtype": "empty_line",
+            }
+
+        # Narrow PokerDom service-row OCR family: "Ожидаем, пока <player>
+        # делает ребай...".  The damaged verb can resemble a show action, so
+        # classify this before action/winner mapping instead of manufacturing a
+        # post-hand player event.
+        if re.search(
+            r"(?:okngaem|oxugaem|ozkugaem|ожидаем).*"
+            r"(?:noka|noxa|пока).*"
+            r"(?:peoai|ре?баи|rebuy)",
+            f"{raw_low} {low}",
+            flags=re.IGNORECASE,
+        ):
+            return {
+                "line_class": _LINE_CLASS_SYSTEM,
+                "line_class_reason": "waiting_for_rebuy_ocr_family",
+                "line_class_confidence": 0.98,
+                "noise_subtype": "waiting_state",
             }
 
         cards = self._parse_cards(line)
@@ -1108,7 +1152,17 @@ class ChatParser:
                 "noise_subtype": None,
             }
 
-        if self._line_class_winner_or_return_re.search(low):
+        # A PokerDom all-in suffix can contain "банка" after an explicit
+        # raise/call verb.  Generic pot vocabulary is decoration in that case;
+        # only a strong payout/return phrase may outrank independently visible
+        # action syntax.
+        strong_winner_or_return = bool(
+            self._line_class_strong_winner_or_return_re.search(low)
+        )
+        action_candidate = bool(self._line_class_action_re.search(low))
+        if self._line_class_winner_or_return_re.search(low) and (
+            strong_winner_or_return or not action_candidate
+        ):
             subtype = "winner_collection"
             conf = 0.9
             if self._line_class_uncalled_re.search(low):
@@ -1123,7 +1177,7 @@ class ChatParser:
                 "noise_subtype": subtype,
             }
 
-        if self._line_class_action_re.search(low):
+        if action_candidate:
             conf = 0.82
             if has_amount:
                 conf += 0.06
@@ -1225,6 +1279,286 @@ class ChatParser:
             events.append(self._to_chat_event(ev))
         return events
 
+    def parse_action_occurrences(
+        self,
+        messages: Iterable[str],
+        *,
+        known_nicks_map: Optional[Dict[int, str]] = None,
+        occurrence_ids: Optional[Iterable[str]] = None,
+    ) -> List[Dict[str, Any]]:
+        """Parse already-deduplicated visual messages as action occurrences.
+
+        Unlike ``process_snapshot``, this entrypoint has no text-history dedup:
+        the reconstruction layer has already established occurrence identity.
+        """
+
+        ids = list(occurrence_ids or [])
+        known_nicks = self._prepare_known_nicks(known_nicks_map)
+        action_types = {"folds", "calls", "raises_to", "checks", "bets", "is_all_in"}
+        events: List[Dict[str, Any]] = []
+        for line_index, raw_message in enumerate(messages):
+            raw_line = str(raw_message or "").strip()
+            normalized_line = self._normalize_line(raw_line)
+            if not normalized_line:
+                continue
+            classification = self._classify_line_pre_mapping(
+                raw_line=raw_line,
+                normalized_line=normalized_line,
+                known_nicks=known_nicks,
+            )
+            if self._should_skip_preclassified_line(
+                line_class=str(classification.get("line_class") or _LINE_CLASS_UNKNOWN),
+                confidence=float(classification.get("line_class_confidence") or 0.0),
+            ):
+                continue
+            parsed = self._parse_line(
+                raw_line=raw_line,
+                normalized_line=normalized_line,
+                known_nicks=known_nicks,
+            )
+            if str(parsed.get("event_type") or "").strip().lower() not in action_types:
+                continue
+            if known_nicks and not str(parsed.get("nick_resolved") or "").strip():
+                # An observed action must attach to the supplied frozen/known
+                # roster, never to betting-order exclusion after nickname OCR
+                # failed.  Leave it unresolved instead of inventing a seat.
+                continue
+            resolved_actor = str(parsed.get("nick_resolved") or "").strip()
+            matching_seats = [
+                int(seat)
+                for seat, nickname in dict(known_nicks_map or {}).items()
+                if str(nickname or "").strip() == resolved_actor
+            ]
+            if len(matching_seats) == 1:
+                parsed["actor_seat"] = int(matching_seats[0])
+                parsed["actor_seat_source"] = "ACTION_OCCURRENCE_KNOWN_ROSTER"
+            parsed.update(
+                {
+                    "line_index": int(line_index),
+                    "line_hash": _line_hash(normalized_line),
+                    "is_new_line": True,
+                    "is_duplicate_line": False,
+                    "line_class": str(
+                        classification.get("line_class") or _LINE_CLASS_ACTION
+                    ),
+                    "line_class_reason": str(
+                        classification.get("line_class_reason") or ""
+                    ),
+                    "line_class_confidence": round(
+                        float(classification.get("line_class_confidence") or 0.0), 4
+                    ),
+                    "skipped_from_event_mapping": False,
+                    "occurrence_parse": True,
+                    "occurrence_id": (
+                        str(ids[line_index] or "") if line_index < len(ids) else ""
+                    )
+                    or None,
+                    "action_occurrence_id": (
+                        str(ids[line_index] or "") if line_index < len(ids) else ""
+                    )
+                    or None,
+                }
+            )
+            events.append(parsed)
+        return events
+
+    def parse_chip_occurrences(
+        self,
+        messages: Iterable[str],
+        *,
+        known_nicks_map: Optional[Dict[int, str]] = None,
+        occurrence_ids: Optional[Iterable[str]] = None,
+    ) -> List[Dict[str, Any]]:
+        """Parse first-seen physical rows that directly move chips.
+
+        Structured reconstruction owns visual identity here.  This keeps an OCR
+        spelling upgrade of one forced-bet, return, or payout row from emitting
+        a second canonical chip event while preserving distinct split-pot rows.
+        """
+
+        ids = list(occurrence_ids or [])
+        known_nicks = self._prepare_known_nicks(known_nicks_map)
+        chip_types = {
+            "posts_ante",
+            "posts_small_blind",
+            "posts_big_blind",
+            "uncalled_bet_returned",
+            "collected_main_pot",
+            "collected_side_pot",
+            "collected_main_pot_with_hand",
+        }
+        events: List[Dict[str, Any]] = []
+        for line_index, raw_message in enumerate(messages):
+            raw_line = str(raw_message or "").strip()
+            normalized_line = self._normalize_line(raw_line)
+            if not normalized_line:
+                continue
+            classification = self._classify_line_pre_mapping(
+                raw_line=raw_line,
+                normalized_line=normalized_line,
+                known_nicks=known_nicks,
+            )
+            if self._should_skip_preclassified_line(
+                line_class=str(
+                    classification.get("line_class") or _LINE_CLASS_UNKNOWN
+                ),
+                confidence=float(
+                    classification.get("line_class_confidence") or 0.0
+                ),
+            ):
+                continue
+            parsed = self._parse_line(
+                raw_line=raw_line,
+                normalized_line=normalized_line,
+                known_nicks=known_nicks,
+            )
+            if str(parsed.get("event_type") or "").strip().lower() == "ante_set":
+                # Recover the explicit physical row independently of a noisy
+                # per-frame seat map. This reparses observed text; it never
+                # infers an ante from occupied-seat count.
+                explicit_actor_parse = self._parse_line(
+                    raw_line=raw_line,
+                    normalized_line=normalized_line,
+                    known_nicks={},
+                )
+                if (
+                    str(explicit_actor_parse.get("event_type") or "").strip().lower()
+                    == "posts_ante"
+                    and str(explicit_actor_parse.get("nick_raw") or "").strip()
+                    and int(_safe_int(explicit_actor_parse.get("amount")) or 0) > 0
+                ):
+                    parsed = explicit_actor_parse
+                    if known_nicks:
+                        parsed["nick_resolved"] = self._resolve_known_nick(
+                            str(parsed.get("nick_raw") or ""), known_nicks
+                        )
+            # Some Latin OCR spellings of "ставит анте" are
+            # normalized as the table-level ``ante_set`` phrase before the
+            # more specific post pattern gets a chance to match.  An explicit
+            # actor plus a positive ante amount makes this a physical chip row,
+            # not a level announcement.
+            if (
+                str(parsed.get("event_type") or "").strip().lower()
+                == "ante_set"
+                and str(parsed.get("nick_raw") or "").strip()
+                and _safe_int(parsed.get("ante")) is not None
+                and int(_safe_int(parsed.get("ante")) or 0) > 0
+            ):
+                parsed.update(
+                    {
+                        "event_type": "posts_ante",
+                        "pattern_name": "posts_ante_from_actor_ante_set",
+                        "amount": int(_safe_int(parsed.get("ante")) or 0),
+                        "ante": None,
+                        "street": "preflop",
+                        "canonical_action": "posts ante",
+                        "probable_intent": "posts ante",
+                    }
+                )
+            if str(parsed.get("event_type") or "").strip().lower() not in chip_types:
+                continue
+            resolved_actor = str(parsed.get("nick_resolved") or "").strip()
+            matching_seats = [
+                int(seat)
+                for seat, nickname in dict(known_nicks_map or {}).items()
+                if str(nickname or "").strip() == resolved_actor
+            ]
+            if len(matching_seats) == 1:
+                parsed["actor_seat"] = int(matching_seats[0])
+                parsed["actor_seat_source"] = "ACTION_OCCURRENCE_KNOWN_ROSTER"
+            occurrence_id = (
+                str(ids[line_index] or "") if line_index < len(ids) else ""
+            )
+            parsed.update(
+                {
+                    "line_index": int(line_index),
+                    "line_hash": _line_hash(normalized_line),
+                    "is_new_line": True,
+                    "is_duplicate_line": False,
+                    "line_class": str(
+                        classification.get("line_class") or _LINE_CLASS_ACTION
+                    ),
+                    "line_class_reason": str(
+                        classification.get("line_class_reason") or ""
+                    ),
+                    "line_class_confidence": round(
+                        float(
+                            classification.get("line_class_confidence") or 0.0
+                        ),
+                        4,
+                    ),
+                    "skipped_from_event_mapping": False,
+                    "occurrence_parse": True,
+                    "occurrence_id": occurrence_id or None,
+                    "chip_occurrence_id": occurrence_id or None,
+                }
+            )
+            events.append(parsed)
+        return events
+
+    def parse_street_occurrences(
+        self,
+        messages: Iterable[str],
+        *,
+        occurrence_ids: Optional[Iterable[str]] = None,
+    ) -> List[Dict[str, Any]]:
+        """Parse first-seen reconstructed street-row occurrences."""
+
+        ids = list(occurrence_ids or [])
+        events: List[Dict[str, Any]] = []
+        for line_index, raw_message in enumerate(messages):
+            raw_line = str(raw_message or "").strip()
+            normalized_line = self._normalize_line(raw_line)
+            if not normalized_line:
+                continue
+            line_hash = _line_hash(normalized_line)
+            hint_events = self._build_street_marker_hint_events(
+                raw_line=raw_line,
+                normalized_line=normalized_line,
+                line_index=int(line_index),
+                line_hash=line_hash,
+                seen_before=False,
+                emitted_street_hint_keys=set(),
+            )
+            occurrence_id = str(ids[line_index] or "") if line_index < len(ids) else ""
+            for event in hint_events:
+                event["street_occurrence_id"] = occurrence_id or None
+                event["occurrence_parse"] = True
+                events.append(event)
+        return events
+
+    def advance_occurrence_context(
+        self,
+        message: str,
+        *,
+        known_nicks_map: Optional[Dict[int, str]] = None,
+    ) -> None:
+        """Advance parser street state from one chronological occurrence.
+
+        The full chat viewport contains old rows and must not own current
+        occurrence chronology.  This state-only pass lets a newly observed
+        forced-bet row reset to preflop before later action/street rows.
+        """
+
+        raw_line = str(message or "").strip()
+        normalized_line = self._normalize_line(raw_line)
+        if not normalized_line:
+            return
+        parsed = self._parse_line(
+            raw_line=raw_line,
+            normalized_line=normalized_line,
+            known_nicks=self._prepare_known_nicks(known_nicks_map),
+        )
+        if str(parsed.get("event_type") or "") in {
+            "posts_ante",
+            "posts_small_blind",
+            "posts_big_blind",
+            "blinds_set",
+            "ante_set",
+            "hand_start",
+        }:
+            self.current_street = "preflop"
+
     def extract_hand_id(self, events: Iterable[Any]) -> Optional[str]:
         for event in events:
             event_type, hand_id = self._event_attr(event, "event_type"), self._event_attr(event, "hand_id")
@@ -1301,8 +1635,8 @@ class ChatParser:
 
     def _build_patterns(self) -> List[PatternSpec]:
         flags = re.IGNORECASE
-        f_stavit = r"(?:став\w*|cta[bв6]\w*|stav\w*|crasu\w*|crapu\w*|craeu\w*|ctasu\w*)"
-        f_stavit_ante_root = r"(?:став|cta[bв6]|stav|crasu|crapu|craeu|ctasu|erasu|crapr|crasi|crasv|crasur)"
+        f_stavit = r"(?:став\w*|cta[bв6]\w*|stav\w*|crasu\w*|cras[mn]\w*|crapu\w*|craeu\w*|ctasu\w*|ctas[mn]\w*|ctaen\w*)"
+        f_stavit_ante_root = r"(?:став|cta[bв6]|stav|crasu|cras[mn]|crapu|craeu|ctasu|ctas[mn]|ctaen|erasu|crapr|crasi|crasv|crasur)"
         f_stavit_ante = rf"(?:{f_stavit_ante_root}\w*)"
         f_ante_root = r"(?:анте|ante|aite|ahte|aire|ane|avte|anre|anret|aute|jante|janze|janre|jantes?|antes|antey|javte)"
         f_ante = rf"(?:{f_ante_root}\w*)"
@@ -1310,15 +1644,16 @@ class ChatParser:
         f_small = r"(?:мал\w*|small|maly\w*|maibi\w*)"
         f_big = r"(?:больш\w*|big|bol\w*|bonb\w*|gonb\w*|sonb\w*|6onb\w*)"
         f_blind = r"(?:блайнд\w*|blind\w*|blain\w*|bnai\w*|nara\w*|gaia\w*|6nai\w*|6naw\w*|[bб6]n[ai][a-zа-я0-9]{2,})"
-        f_call = r"(?:(?<!не)уравн\w*|call\w*|conac\w*|copac\w*)"
-        f_raise = r"(?:повыш\w*|raise\w*|nob\w*|nobl\w*|nosb\w*|noeb\w*)"
+        f_call = r"(?:(?<!не)уравн\w*|call\w*|conac\w*|copac\w*|ypas\w*)"
+        f_raise = r"(?:повыш\w*|raise\w*|nob\w*|nobl\w*|nosb\w*|nost\w*|nop[bp]\w*|noeb\w*)"
         f_fold = r"(?:сбрас\w*|fold\w*|sbras\w*|c6pac\w*)"
         f_check = r"(?:чек\w*|check\w*|chek\w*|4ek\w*)"
+        f_check_ocr = r"(?:[qgaper]ena\w*\s+[vuy4]e[xk]\w*)"
         f_allin = r"(?:олл[-\s]?ин|all[-\s]?in|ва[-\s]?банк|va[-\s]?bank|allin)"
         f_show = r"(?:показ\w*|show\w*|noka3\w*|pokaz\w*)"
-        f_win = r"(?:выигр\w*|vyigr\w*|bbik\w*|bbi[kк]\w*|win\w*)"
+        f_win = r"(?:выигр\w*|vyigr\w*|bbik\w*|bbi[kк]\w*|win\w*|s?b?bi[nmu]?r[pb]{2}\w*|spi[nm]?r[pb]{2}\w*)"
         f_main = r"(?:главн\w*(?:\s+банк\w*)?|main\s+pot)"
-        f_side = r"(?:побоч\w*(?:\s+банк\w*)?|side\s+pot)"
+        f_side = r"(?:побоч\w*(?:\s+банк\w*)?|side\s+pot|банк\w*\s*#\s*\d+)"
         nick = r"(?P<nick>[^\s,:;|]{2,32})"
 
         patterns = [
@@ -1490,9 +1825,22 @@ class ChatParser:
             PatternSpec(
                 name="uncalled_bet_returned",
                 event_type="uncalled_bet_returned",
-                regex=re.compile(rf"^{nick}\s+(?:получ\w+\s+обрат\w+\s+неуравн\w+\s+ставк\w+|uncalled\s+bet\s+returned)\s+{_AMOUNT_PATTERN}\b", flags),
+                regex=re.compile(rf"^{nick}\s+(?:получ\w+\s+обрат\w+\s*['\"|:;,.\-]*\s*неуравн\w+\s+ставк\w+|uncalled\s+bet\s+returned)\s+{_AMOUNT_PATTERN}\b", flags),
                 confidence=0.9,
                 canonical_action="uncalled bet returned",
+                expects_nick=True,
+                expects_amount=True,
+            ),
+            PatternSpec(
+                name="player_bets_all_in_glued_ocr",
+                event_type="bets",
+                regex=re.compile(
+                    rf"^{nick}\s+(?:crasu|cta[bв6]|stav)[A-Za-zА-Яа-яЁё]*?(?P<amount>\d{{3,}})[A-Za-zА-Яа-яЁё]*\s+(?:ва[-\s]?банк\w*|банк\w*|bank\w*)",
+                    flags,
+                ),
+                confidence=0.86,
+                canonical_action="bets",
+                status_flag="all_in",
                 expects_nick=True,
                 expects_amount=True,
             ),
@@ -1505,9 +1853,21 @@ class ChatParser:
                 expects_nick=True,
             ),
             PatternSpec(
+                name="player_raises_to_glued_ocr",
+                event_type="raises_to",
+                regex=re.compile(
+                    rf"^{nick}\s+nop[bp][A-Za-zА-Яа-яЁё]*?(?:g0|go|do|to|po|ro|ao|a0)(?P<amount>\d{{3,}})\b",
+                    flags,
+                ),
+                confidence=0.84,
+                canonical_action="raises to",
+                expects_nick=True,
+                expects_amount=True,
+            ),
+            PatternSpec(
                 name="player_raises_to",
                 event_type="raises_to",
-                regex=re.compile(rf"^{nick}\s+{f_raise}\s+(?:до|to|do|ao|a0|po|go|ro)\s+{_AMOUNT_PATTERN}\b", flags),
+                regex=re.compile(rf"^{nick}\s+{f_raise}\s+(?:до|to|do|ao|a0|po|go|ro|no|70)\s+{_AMOUNT_PATTERN}\b", flags),
                 confidence=0.89,
                 canonical_action="raises to",
                 expects_nick=True,
@@ -1524,7 +1884,7 @@ class ChatParser:
             PatternSpec(
                 name="player_checks",
                 event_type="checks",
-                regex=re.compile(rf"^{nick}\s+(?:дела\w+\s+{f_check}|{f_check}|checks?)", flags),
+                regex=re.compile(rf"^{nick}\s+(?:дела\w+\s+{f_check}|{f_check}|{f_check_ocr}|checks?)", flags),
                 confidence=0.87,
                 canonical_action="checks",
                 expects_nick=True,
@@ -1541,7 +1901,7 @@ class ChatParser:
             PatternSpec(
                 name="player_raises_to_no_nick",
                 event_type="raises_to",
-                regex=re.compile(rf"(?:{f_raise}\s+(?:до|to|do|ao|a0|po|go|ro)\s+{_AMOUNT_PATTERN}\b)", flags),
+                regex=re.compile(rf"(?:{f_raise}\s+(?:до|to|do|ao|a0|po|go|ro|no|70)\s+{_AMOUNT_PATTERN}\b)", flags),
                 confidence=0.66,
                 canonical_action="raises to",
                 allow_unknown_nick=True,
@@ -1566,7 +1926,7 @@ class ChatParser:
             PatternSpec(
                 name="player_checks_no_nick",
                 event_type="checks",
-                regex=re.compile(rf"(?:{f_check}|checks?)", flags),
+                regex=re.compile(rf"(?:{f_check}|{f_check_ocr}|checks?)", flags),
                 confidence=0.6,
                 canonical_action="checks",
                 allow_unknown_nick=True,
@@ -1651,7 +2011,7 @@ class ChatParser:
             PatternSpec(
                 name="collected_side",
                 event_type="collected_side_pot",
-                regex=re.compile(rf"^{nick}\s+{f_win}\s+{_AMOUNT_PATTERN}\s+(?:из|from)\s+{f_side}", flags),
+                regex=re.compile(rf"^{nick}\s+{f_win}\s+{_AMOUNT_PATTERN}\s+(?:из|from|n3)\s+{f_side}", flags),
                 confidence=0.9,
                 canonical_action="collected from side pot",
                 street="showdown",
@@ -1662,7 +2022,7 @@ class ChatParser:
             PatternSpec(
                 name="collected_side_with_hand",
                 event_type="collected_side_pot",
-                regex=re.compile(rf"^{nick}\s+{f_win}\s+{_AMOUNT_PATTERN}\s+(?:из|from)\s+{f_side}\s+(?:с\s+комбинац\w+\s+|with\s+)(?P<hand_name>.+)$", flags),
+                regex=re.compile(rf"^{nick}\s+{f_win}\s+{_AMOUNT_PATTERN}\s+(?:из|from|n3)\s+{f_side}\s+(?:с\s+комбинац\w+\s+|with\s+)(?P<hand_name>.+)$", flags),
                 confidence=0.88,
                 canonical_action="collected from side pot",
                 street="showdown",
@@ -1684,7 +2044,7 @@ class ChatParser:
             PatternSpec(
                 name="collected_side_no_nick",
                 event_type="collected_side_pot",
-                regex=re.compile(rf"(?:{f_win}\s+{_AMOUNT_PATTERN}\s+(?:из|from)\s+{f_side})", flags),
+                regex=re.compile(rf"(?:{f_win}\s+{_AMOUNT_PATTERN}\s+(?:из|from|n3)\s+{f_side})", flags),
                 confidence=0.72,
                 canonical_action="collected from side pot",
                 street="showdown",
@@ -1748,6 +2108,21 @@ class ChatParser:
             gd = match.groupdict()
 
             amount = self._parse_amount(gd.get("amount"))
+            normalized_amount_candidate = amount
+            raw_amount_candidate = None
+            amount_resolution_source = "normalized_pattern"
+            if spec.event_type == "uncalled_bet_returned":
+                # The OCR token normalizer can legitimately repair
+                # ``CcTaBky1`` to ``ставку`` while swallowing the glued
+                # leading group of ``1 596``.  Recover only the explicit final
+                # numeric grouping from the same raw settlement observation.
+                # This never invents a return or derives one from pot math.
+                raw_tail_amount = self._parse_amount_from_tail(raw_line)
+                if raw_tail_amount is not None and raw_tail_amount > 0:
+                    raw_amount_candidate = int(raw_tail_amount)
+                    if amount != raw_tail_amount:
+                        amount = int(raw_tail_amount)
+                        amount_resolution_source = "raw_settlement_tail_grouping"
             hand_id = gd.get("hand_id")
             blind_small = self._parse_amount(gd.get("sb"))
             blind_big = self._parse_amount(gd.get("bb"))
@@ -1774,7 +2149,23 @@ class ChatParser:
                 if nick_resolved is None and (spec.allow_unknown_nick or not known_nicks):
                     nick_resolved = nick_raw
             if known_nicks and nick_resolved is None:
-                inferred_known = self._find_known_nick_in_line(normalized_line, known_nicks)
+                # Normalization repairs poker verbs, but it can also turn a
+                # perfectly readable nickname into a generic poker word
+                # (for example ``kapt...`` -> ``карты``).  Prefer an
+                # exact actor token from the retained source row before any
+                # fuzzy search in normalized text.
+                inferred_known = None
+                if spec.event_type not in {
+                    "posts_small_blind",
+                    "posts_big_blind",
+                }:
+                    inferred_known = self._find_exact_known_nick_in_raw_line(
+                        raw_line, known_nicks
+                    )
+                if inferred_known is None:
+                    inferred_known = self._find_known_nick_in_line(
+                        normalized_line, known_nicks
+                    )
                 if inferred_known:
                     nick_resolved = inferred_known
                     if not nick_raw:
@@ -1830,6 +2221,9 @@ class ChatParser:
                 "nick_raw": nick_raw,
                 "nick_resolved": nick_resolved,
                 "amount": amount,
+                "normalized_amount_candidate": normalized_amount_candidate,
+                "raw_amount_candidate": raw_amount_candidate,
+                "amount_resolution_source": amount_resolution_source,
                 "hand_id": str(hand_id) if hand_id else (self.current_hand_id or None),
                 "street": street,
                 "cards": cards,
@@ -1838,7 +2232,13 @@ class ChatParser:
                 "blind_big": blind_big,
                 "ante": ante,
                 "pot_type": spec.pot_type,
-                "status_flag": spec.status_flag,
+                "status_flag": (
+                    "all_in"
+                    if event_type
+                    in {"calls", "raises_to", "bets", "is_all_in"}
+                    and self._has_all_in_signal(raw_line, normalized_line)
+                    else spec.status_flag
+                ),
                 "parse_confidence": round(confidence, 4),
                 "canonical_action": spec.canonical_action,
                 "unmatched_reason": None,
@@ -2085,7 +2485,49 @@ class ChatParser:
         elif expected and expected != event_type:
             confidence -= 0.08
         out["parse_confidence"] = round(max(0.0, min(1.0, confidence)), 4)
+        self._attach_split_blind_rejection(
+            out,
+            raw_line=raw_line,
+            normalized_line=normalized_line,
+            known_nicks=known_nicks,
+        )
         return out
+
+    def _attach_split_blind_rejection(
+        self,
+        event: Dict[str, Any],
+        *,
+        raw_line: str,
+        normalized_line: str,
+        known_nicks: Dict[str, str],
+    ) -> None:
+        """Record the discarded nickname-tail candidate from a repaired wrap."""
+
+        if "|" not in str(raw_line or ""):
+            return
+        actor = str(event.get("nick_resolved") or event.get("nick_raw") or "").strip()
+        accepted = _safe_int(event.get("amount"))
+        left = self._normalize_line(str(raw_line).split("|", 1)[0])
+        rejected = self._parse_amount_from_tail(left)
+        if not actor or rejected is None or rejected == accepted:
+            return
+        matches = contamination_matches(rejected, [actor, *known_nicks.values()])
+        if not matches:
+            return
+        event["blind_defensive_evidence"] = {
+            "raw_candidate": int(rejected),
+            "candidate_source": "split_left_contextual_tail",
+            "candidate_normalized_line": left,
+            "candidate_confidence_before_guard": 0.78,
+            "valid_blind_level": is_valid_blind_value(rejected),
+            "contamination_match": matches[0],
+            "state": "rejected",
+            "reason": "cross_roi_contamination_suspected",
+            "accepted_amount": accepted,
+            "accepted_source": "reconstructed_full_chat_line",
+            "source_roi": "chat.chat_log",
+            "api_calls": 0,
+        }
 
     def _allow_narrow_postflop_check(self, *, parsed: Dict[str, Any]) -> bool:
         event_type = str((parsed or {}).get("event_type") or "").strip().lower()
@@ -2505,6 +2947,35 @@ class ChatParser:
         if not nick_resolved and not nick_raw:
             return None
 
+        contamination = contamination_matches(amount, [nick_resolved, nick_raw, *known_nicks.values()])
+        independent_amount = bool(
+            self._has_blind_like_token(line)
+            and re.search(rf"(?:блайнд\w*|blind\w*|6nai\w*)\D{{0,8}}{re.escape(str(amount))}\s*$", line, re.IGNORECASE)
+        )
+        if not is_valid_blind_value(amount) or (contamination and not independent_amount):
+            rejected = self._build_unmatched_event(
+                raw_line=raw_line,
+                normalized_line=normalized_line,
+                known_nicks=known_nicks,
+            )
+            rejected["unmatched_reason"] = (
+                "invalid_blind_level" if not is_valid_blind_value(amount)
+                else "cross_roi_contamination_suspected"
+            )
+            rejected["probable_intent"] = "forced_blind_candidate_rejected"
+            rejected["blind_defensive_evidence"] = {
+                "raw_candidate": int(amount),
+                "candidate_source": "contextual_tail",
+                "candidate_confidence_before_guard": 0.78,
+                "valid_blind_level": is_valid_blind_value(amount),
+                "contamination_matches": contamination,
+                "state": "rejected",
+                "reason": rejected["unmatched_reason"],
+                "source_roi": "chat.chat_log",
+                "api_calls": 0,
+            }
+            return rejected
+
         confidence = 0.58
         if has_blind_like:
             confidence += 0.08
@@ -2567,6 +3038,7 @@ class ChatParser:
                 candidates = self._split_merged_line(ts_cand)
                 if not candidates:
                     candidates = [ts_cand]
+                candidates = self._repair_split_blind_candidates(candidates, known_nicks=known_nicks)
                 candidates = self._repair_split_ante_glue_candidates(candidates, known_nicks=known_nicks)
                 for cand in candidates:
                     clean_line = self._normalize_line(cand)
@@ -2579,6 +3051,49 @@ class ChatParser:
                     seen.add(clean_line)
                     out.append({"raw_line": raw_line.strip() or clean_line, "normalized_line": clean_line})
         return out
+
+    def _repair_split_blind_candidates(
+        self,
+        candidates: List[str],
+        *,
+        known_nicks: Optional[Dict[str, str]],
+    ) -> List[str]:
+        """Rejoin a visual-line wrap before parsing numeric tails.
+
+        Without this, ``nick314917 ... small | blind 150`` is split and the
+        contextual fallback mistakes the nickname suffix for the amount.
+        """
+
+        items = [str(value or "").strip() for value in candidates if str(value or "").strip()]
+        if len(items) < 2:
+            return items
+        output: List[str] = []
+        index = 0
+        while index < len(items):
+            left = self._normalize_line(items[index])
+            right = self._normalize_line(items[index + 1]) if index + 1 < len(items) else ""
+            amount = self._parse_amount_from_tail(right)
+            left_kind = (
+                "small" if self._has_small_blind_like_token(left)
+                else "big" if self._has_big_blind_like_token(left)
+                else ""
+            )
+            actor = self._find_known_nick_in_line(left, known_nicks or {}) if known_nicks else None
+            if (
+                right
+                and amount is not None
+                and actor
+                and left_kind
+                and self._has_stavit_like_token(left)
+                and self._has_blind_like_token(right)
+            ):
+                joined = self._normalize_line(f"{left} {right}")
+                output.append(joined)
+                index += 2
+                continue
+            output.append(items[index])
+            index += 1
+        return output
 
     def _reconstruct_dealer_messages(self, raw_source: str) -> List[str]:
         visual_lines = [str(ln or "").strip() for ln in str(raw_source or "").split("\n")]
@@ -2935,6 +3450,11 @@ class ChatParser:
         text = str(line or "").strip().lower()
         if not text:
             return True
+        # Dealer street rows are often only "Pas... Onon/Tepu/Pusep" while the
+        # card continuation is temporarily unreadable.  Preserve the row so
+        # the street hint layer, not this generic noise filter, decides it.
+        if self._detect_street_marker_hint_sequence(line):
+            return False
         # Keep service/chat candidates for pre-classification phase;
         # they are filtered safely before event mapping.
         if (
@@ -3068,6 +3588,8 @@ class ChatParser:
             if not known_key:
                 continue
             ratio = SequenceMatcher(a=key, b=known_key).ratio()
+            common_match = SequenceMatcher(a=key, b=known_key).find_longest_match()
+            common_ratio = common_match.size / max(1, min(len(key), len(known_key)))
             prefix = self._shared_prefix_ratio(key, known_key)
             suffix = self._shared_suffix_ratio(key, known_key)
             len_ratio = min(key_len, len(known_key)) / max(key_len, len(known_key), 1)
@@ -3076,6 +3598,8 @@ class ChatParser:
                 score += 0.08
             if key and known_key and key[0] != known_key[0] and prefix < 0.2:
                 score -= 0.06
+            if common_match.size >= 5 and common_ratio >= 0.75:
+                score += 0.22
             if score > best_score:
                 best_score = score
                 best_nick = known_name
@@ -3103,6 +3627,14 @@ class ChatParser:
                     if not tok:
                         continue
                     tok_score = SequenceMatcher(a=tok, b=known_key).ratio()
+                    common_match = SequenceMatcher(
+                        a=tok, b=known_key
+                    ).find_longest_match()
+                    common_ratio = common_match.size / max(
+                        1, min(len(tok), len(known_key))
+                    )
+                    if common_match.size >= 5 and common_ratio >= 0.75:
+                        tok_score = max(tok_score, 0.9)
                     if tok.startswith(known_key[: max(2, len(known_key) // 2)]):
                         tok_score += 0.06
                     if tok.endswith(known_key[-max(2, len(known_key) // 2) :]):
@@ -3115,6 +3647,35 @@ class ChatParser:
         if best_nick and best_score >= 0.86:
             return best_nick
         return None
+
+    def _explicit_raw_actor_token(self, line: str) -> Optional[str]:
+        """Return only an explicitly marked raw chat actor token."""
+
+        match = re.search(
+            r"(?:^|\])\s*[@©]\s*(?P<nick>[A-Za-zА-Яа-я0-9_.!'*\-]{2,32})",
+            str(line or ""),
+            flags=re.IGNORECASE,
+        )
+        if not match:
+            return None
+        token = self._clean_nick(match.group("nick"))
+        return token or None
+
+    def _find_exact_known_nick_in_raw_line(
+        self, line: str, known_nicks: Dict[str, str]
+    ) -> Optional[str]:
+        """Resolve a marked raw actor only on a unique exact identity key."""
+
+        token = self._explicit_raw_actor_token(line)
+        key = self._normalize_nick_key(token or "")
+        if not key:
+            return None
+        matches = {
+            str(known_name)
+            for known_key, known_name in known_nicks.items()
+            if self._normalize_nick_key(known_key) == key
+        }
+        return next(iter(matches)) if len(matches) == 1 else None
 
     def _infer_posts_ante_actor_from_context(
         self,
@@ -3312,7 +3873,7 @@ class ChatParser:
     def _has_stavit_like_token(self, line: str) -> bool:
         return bool(
             re.search(
-                r"(?:став\w*|cta[bв6]\w*|stav\w*|crasu\w*|crapu\w*|craeu\w*|ctasu\w*|erasu\w*|crapr\w*|crasi\w*|crasv\w*|crasur\w*)",
+                r"(?:став\w*|cta[bв6]\w*|stav\w*|crasu\w*|cras[mn]\w*|crapu\w*|craeu\w*|ctasu\w*|ctas[mn]\w*|ctaen\w*|erasu\w*|crapr\w*|crasi\w*|crasv\w*|crasur\w*)",
                 str(line or ""),
                 flags=re.IGNORECASE,
             )
@@ -3380,6 +3941,18 @@ class ChatParser:
             )
         )
 
+    @staticmethod
+    def _has_all_in_signal(*values: str) -> bool:
+        blob = " ".join(str(value or "") for value in values).lower()
+        return bool(
+            re.search(
+                r"(?:олл[-\s]?ин|all[-\s]?in|allin|ва[-\s]?банк|"
+                r"va[-\s]?bank|ba[-\s]?6ahk)",
+                blob,
+                flags=re.IGNORECASE,
+            )
+        )
+
     def _infer_probable_intent(self, normalized_line: str) -> str:
         line = str(normalized_line or "").strip().lower()
         if not line:
@@ -3412,11 +3985,11 @@ class ChatParser:
             return "posts big blind"
         if re.search(r"(?:сбрас|fold|sbras|c6pac)", line):
             return "folds"
-        if re.search(r"(?:уравн|call|conac|copac)", line):
+        if re.search(r"(?:уравн|call|conac|copac|ypas)", line):
             return "calls"
-        if re.search(r"(?:повыш|raise|nob|nobl|nosb|noeb).*(?:до|to|ao|a0|po|go|ro)", line):
+        if re.search(r"(?:повыш|raise|nob|nobl|nosb|nop[bp]|noeb).*(?:до|to|ao|a0|po|go|ro|g0|no|70)", line):
             return "raises to"
-        if re.search(r"(?:чек|check|chek|4ek)", line):
+        if re.search(r"(?:чек|check|chek|4ek|[qgaper]ena\w*\s+[vuy4]e[xk])", line):
             return "checks"
         if re.search(r"(?:став\w+|cta[bв6]\w+|stav\w+)\s+\d", line):
             return "bets"

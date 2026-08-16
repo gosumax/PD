@@ -1,13 +1,133 @@
 from __future__ import annotations
 
+import json
+from contextlib import contextmanager
+import subprocess
+
+import pytest
+
+import scripts.run_hand_epoch_smoke as runner
+
 from scripts.run_hand_epoch_smoke import (
+    LivePerformanceCheckpoint,
     compact_artifact_payload,
     compare_starts,
     load_ground_truth,
+    select_video_decoder_path,
     semantic_result_projection,
     stable_json_sha256,
     summarize_epochs,
 )
+
+
+def _probe(path) -> dict:
+    return {"video_path": str(path), "fps": 20.0, "total_frames": 200, "duration_sec": 10.0}
+
+
+def test_video_path_auto_uses_working_unicode_path_without_alias(monkeypatch, tmp_path) -> None:
+    video = tmp_path / "видео.mkv"
+    alias_calls = []
+    monkeypatch.setattr(runner, "bounded_video_probe", lambda path, **kwargs: _probe(path))
+
+    @contextmanager
+    def unexpected_alias(path):
+        alias_calls.append(path)
+        yield tmp_path / "source.mkv"
+
+    monkeypatch.setattr(runner, "cv_compatible_video_path", unexpected_alias)
+    with select_video_decoder_path(video) as (selected, mode, probe):
+        assert selected == video
+        assert mode == "direct"
+        assert probe["fps"] == 20.0
+    assert alias_calls == []
+
+
+def test_video_path_auto_falls_back_to_compatible_alias(monkeypatch, tmp_path) -> None:
+    video = tmp_path / "видео.mkv"
+    alias = tmp_path / "source.mkv"
+
+    def probe(path, **kwargs):
+        if path == video:
+            raise RuntimeError("direct failed")
+        return _probe(path)
+
+    @contextmanager
+    def compatible_alias(path):
+        assert path == video
+        yield alias
+
+    monkeypatch.setattr(runner, "bounded_video_probe", probe)
+    monkeypatch.setattr(runner, "cv_compatible_video_path", compatible_alias)
+    with select_video_decoder_path(video) as (selected, mode, result):
+        assert selected == alias
+        assert mode == "compatible-alias"
+        assert result["video_path"] == str(alias)
+
+
+def test_video_path_auto_fails_clearly_when_both_probes_fail(monkeypatch, tmp_path) -> None:
+    video = tmp_path / "видео.mkv"
+
+    @contextmanager
+    def compatible_alias(path):
+        yield tmp_path / "source.mkv"
+
+    monkeypatch.setattr(runner, "bounded_video_probe", lambda path, **kwargs: (_ for _ in ()).throw(RuntimeError(f"failed {path}")))
+    monkeypatch.setattr(runner, "cv_compatible_video_path", compatible_alias)
+    with pytest.raises(RuntimeError, match="original video path.*ASCII alias"):
+        with select_video_decoder_path(video):
+            pass
+
+
+def test_bounded_probe_converts_subprocess_timeout_to_deterministic_failure(monkeypatch, tmp_path) -> None:
+    def timeout(*args, **kwargs):
+        raise subprocess.TimeoutExpired(args[0], kwargs["timeout"])
+
+    monkeypatch.setattr(runner.subprocess, "run", timeout)
+    with pytest.raises(RuntimeError, match="timed out after 0.01s"):
+        runner.bounded_video_probe(tmp_path / "source.mkv", timeout_sec=0.01)
+
+
+def test_video_path_auto_preserves_ordinary_ascii_path(monkeypatch, tmp_path) -> None:
+    video = tmp_path / "source.mkv"
+    monkeypatch.setattr(runner, "bounded_video_probe", lambda path, **kwargs: _probe(path))
+    with select_video_decoder_path(video) as (selected, mode, _probe_result):
+        assert selected == video
+        assert mode == "direct"
+
+
+def test_live_performance_checkpoint_persists_incremental_profile(tmp_path) -> None:
+    checkpoint = LivePerformanceCheckpoint(
+        tmp_path,
+        fps=20.0,
+        total_samples=80,
+        range_start=30.0,
+        range_duration=40.0,
+        flush_frames=1,
+    )
+    checkpoint({
+        "stage": "frame",
+        "sample_ordinal": 1,
+        "source_frame_index": 610,
+        "elapsed_sec": 0.25,
+        "events_extracted": 2,
+        "ocr_rows": [{
+            "entity": "nick:seat1",
+            "elapsed_ms": 20.0,
+            "backend_calls": 1,
+            "backend_ms": 18.0,
+            "cache_hit": False,
+            "fallback_calls": 0,
+        }],
+    })
+
+    progress = json.loads((tmp_path / "progress.json").read_text(encoding="utf-8"))
+    slow = json.loads((tmp_path / "slow_samples.json").read_text(encoding="utf-8"))
+    assert progress["samples_processed"] == 1
+    assert progress["latest_source_timestamp_sec"] == 30.5
+    assert progress["events_reconstructed"] == 2
+    assert progress["ocr_counters"]["nick"]["calls"] == 1
+    assert progress["overall_rtf"] is not None
+    assert slow[0]["ocr_calls_by_category"] == {"nick": 1}
 
 
 def _epoch(ordinal: int, start_frame: int, *, fps: int = 20) -> dict:

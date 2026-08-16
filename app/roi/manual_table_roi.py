@@ -4,7 +4,7 @@ Schema v1 stores:
 - seats[*].nick (required)
 - seats[*].stack (required)
 - chat.chat_log (required)
-- global.players_left / paid_places / stage_color_banner / pot_value (optional)
+- global.players_left / paid_places / stage_color_banner / pot_value / hand_number / ante (optional)
 """
 
 from __future__ import annotations
@@ -18,8 +18,25 @@ SUPPORTED_RESOLUTION = (1920, 1080)
 SUPPORTED_SEATS = 8
 REQUIRED_SEAT_FIELDS = ("nick", "stack")
 ALL_SEAT_FIELDS = REQUIRED_SEAT_FIELDS
-OPTIONAL_SEAT_FIELDS = ("action_label", "bet_amount_bb")
-OPTIONAL_GLOBAL_FIELDS = ("players_left", "paid_places", "stage_color_banner", "pot_value")
+OPTIONAL_SEAT_FIELDS = (
+    "action_label",
+    "bet_amount_bb",
+    "shown_cards",
+    "action_bet",
+    "showdown_status",
+    "showdown_info_bar",
+)
+OPTIONAL_GLOBAL_FIELDS = (
+    "players_left",
+    "paid_places",
+    "stage_color_banner",
+    "pot_value",
+    "hand_number",
+    "ante",
+    "board_flop",
+    "board_turn",
+    "board_river",
+)
 DEFAULT_MANUAL_TABLE_ROI_PATH = Path("config/manual_roi_8max_1920x1080.json")
 
 # Internal parser-zone mapping.
@@ -28,6 +45,10 @@ SEAT_FIELD_TO_ZONE = {
     "stack": "stack_chips",
     "action_label": "action_label",
     "bet_amount_bb": "bet_amount_bb",
+    "shown_cards": "cards_shown",
+    "action_bet": "action_bet",
+    "showdown_status": "showdown_status",
+    "showdown_info_bar": "showdown_info_bar",
 }
 
 
@@ -196,6 +217,32 @@ def extract_global_rois(data: Mapping[str, Any]) -> Dict[str, Rect]:
     return out
 
 
+def validate_action_bet_rois(
+    data: Mapping[str, Any],
+    *,
+    resolution: Tuple[int, int] = SUPPORTED_RESOLUTION,
+) -> Dict[str, Dict[str, Any]]:
+    """Report calibration validity for every per-seat action/bet ROI."""
+    frame_w, frame_h = int(resolution[0]), int(resolution[1])
+    seats = data.get("seats") if isinstance(data.get("seats"), Mapping) else {}
+    report: Dict[str, Dict[str, Any]] = {}
+    for seat_no in range(1, SUPPORTED_SEATS + 1):
+        slot = seats.get(seat_no) if seat_no in seats else seats.get(seat_key(seat_no))
+        rect = slot.get("action_bet") if isinstance(slot, Mapping) else None
+        valid = (
+            isinstance(rect, tuple)
+            and len(rect) == 4
+            and 0 <= rect[0] < rect[2] <= frame_w
+            and 0 <= rect[1] < rect[3] <= frame_h
+        )
+        report[f"seat{seat_no}.action_bet"] = {
+            "rect": list(rect) if isinstance(rect, tuple) else None,
+            "valid": bool(valid),
+            "status": "CALIBRATED" if valid else "UNSET_OR_INVALID",
+        }
+    return report
+
+
 def save_manual_table_roi(
     path: str | Path,
     *,
@@ -251,7 +298,7 @@ def save_manual_table_roi(
         "resolution": {"width": SUPPORTED_RESOLUTION[0], "height": SUPPORTED_RESOLUTION[1]},
         "roi_types": {
             "required": ["nick", "stack", "chat_log"],
-            "optional": list(OPTIONAL_GLOBAL_FIELDS),
+            "optional": list(OPTIONAL_SEAT_FIELDS) + list(OPTIONAL_GLOBAL_FIELDS),
         },
         "seats": seat_payload,
         "chat": chat_payload,

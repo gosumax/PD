@@ -157,6 +157,18 @@ def _extract_chat_anchor_signals(frame: FrameResult, seats: Sequence[SeatInfo]) 
         "sb_amount": None,
         "action_highlight_seat": None,
         "action_highlight_confidence": 0.0,
+        "action_bet_delta_by_seat": {},
+        "action_bet_changed_by_seat": {},
+        "sizing_candidate_by_seat": {},
+        "sizing_raw_text_by_seat": {},
+        "sizing_confidence_by_seat": {},
+        "sizing_status_by_seat": {},
+        "stack_chips_by_seat": {},
+        "stack_delta_by_seat": {},
+        "stack_confidence_by_seat": {},
+        "stack_changed_by_seat": {},
+        "stack_ocr_ran_by_seat": {},
+        "stack_cache_reused_by_seat": {},
         "direct_actor_weak": False,
         "action_events_seen": 0,
         "unresolved_action_events_seen": 0,
@@ -1153,13 +1165,40 @@ def _build_snapshot_from_frame(
         "street_confidence": 0.0,
         "current_pot": None,
         "pot_confidence": 0.0,
+        "pot_top_raw_text": "",
+        "pot_top_observed_chips": None,
+        "pot_top_confidence": 0.0,
+        "pot_top_status": "UNAVAILABLE",
+        "pot_center_raw_text": "",
+        "pot_center_observed_chips": None,
+        "pot_center_confidence": 0.0,
+        "pot_center_status": "UNAVAILABLE",
+        "central_roi_semantic_mode": "ANTE",
+        "central_roi_checkpoint_due": False,
+        "central_roi_ocr_performed": False,
+        "pot_observation_street": None,
+        "pot_observation_round_closed": False,
         "bet_amount_by_seat": {},
         "bet_amount_confidence_by_seat": {},
         "action_highlight_seat": None,
         "action_highlight_confidence": 0.0,
+        "action_bet_delta_by_seat": {},
+        "action_bet_changed_by_seat": {},
+        "sizing_candidate_by_seat": {},
+        "sizing_raw_text_by_seat": {},
+        "sizing_confidence_by_seat": {},
+        "sizing_status_by_seat": {},
+        "stack_chips_by_seat": {},
+        "stack_delta_by_seat": {},
+        "stack_observation_state_by_seat": {},
+        "stack_confidence_by_seat": {},
+        "stack_changed_by_seat": {},
+        "stack_ocr_ran_by_seat": {},
+        "stack_cache_reused_by_seat": {},
         "cards_present_by_seat": {},
         "cards_present_confidence_by_seat": {},
         "active_seat_signals": {},
+        "showdown_overlay_observations": [],
         "issues": [],
         "skip_reasons": [],
         "gating": {
@@ -1173,6 +1212,51 @@ def _build_snapshot_from_frame(
 
     table_context = getattr(frame, "table_context", None)
     stage = getattr(frame, "stage", None)
+    parser_meta = getattr(frame, "parser_meta", None)
+    action_bet_debug = dict(getattr(parser_meta, "action_bet_debug", {}) or {})
+    snapshot["showdown_overlay_observations"] = [
+        row.model_dump() if hasattr(row, "model_dump") else dict(row)
+        for row in list(getattr(frame, "showdown_overlays", []) or [])
+    ]
+    for seat_no, delta in dict(action_bet_debug.get("delta_by_seat") or {}).items():
+        seat_idx = _safe_int(seat_no)
+        value = _safe_float(delta)
+        if seat_idx is None or value is None:
+            continue
+        snapshot["action_bet_delta_by_seat"][int(seat_idx)] = float(value)
+        # Threshold is the calibrated mean-delta threshold from the read-only
+        # ROI audit.  The signal remains evidence, never an actor selector.
+        snapshot["action_bet_changed_by_seat"][int(seat_idx)] = bool(value >= 0.014)
+    for seat_no, observation in dict(
+        action_bet_debug.get("sizing_observation_by_seat") or {}
+    ).items():
+        seat_idx = _safe_int(seat_no)
+        if seat_idx is None or not isinstance(observation, Mapping):
+            continue
+        candidate = _safe_int(observation.get("numeric_candidate"))
+        if candidate is not None and candidate > 0:
+            snapshot["sizing_candidate_by_seat"][int(seat_idx)] = int(candidate)
+        snapshot["sizing_raw_text_by_seat"][int(seat_idx)] = str(
+            observation.get("raw_text") or ""
+        )
+        snapshot["sizing_confidence_by_seat"][int(seat_idx)] = float(
+            _safe_float(observation.get("confidence")) or 0.0
+        )
+        snapshot["sizing_status_by_seat"][int(seat_idx)] = str(
+            observation.get("status") or "UNRESOLVED"
+        )
+    for seat_no, watch in dict(action_bet_debug.get("stack_watch_by_seat") or {}).items():
+        seat_idx = _safe_int(seat_no)
+        if seat_idx is None or not isinstance(watch, Mapping):
+            continue
+        snapshot["stack_confidence_by_seat"][int(seat_idx)] = float(
+            _safe_float(watch.get("confidence")) or 0.0
+        )
+        snapshot["stack_changed_by_seat"][int(seat_idx)] = bool(watch.get("changed"))
+        snapshot["stack_ocr_ran_by_seat"][int(seat_idx)] = bool(watch.get("ocr_ran"))
+        snapshot["stack_cache_reused_by_seat"][int(seat_idx)] = bool(
+            watch.get("cache_reused")
+        )
 
     frame_runtime: Dict[str, Any] = {
         "merge_frame_pos": int(frame_pos),
@@ -1190,20 +1274,87 @@ def _build_snapshot_from_frame(
 
     lightweight_t0 = time.perf_counter()
 
-    pot_chips = _safe_int(getattr(table_context, "pot_chips", None))
+    pot_chips = _safe_int(getattr(table_context, "pot_top_observed_chips", None))
+    if pot_chips is None:
+        pot_chips = _safe_int(getattr(table_context, "pot_chips", None))
     if pot_chips is not None and pot_chips > 0:
         snapshot["current_pot"] = int(pot_chips)
-        snapshot["pot_confidence"] = 0.9
+        snapshot["pot_confidence"] = float(
+            _safe_float(getattr(table_context, "pot_top_confidence", None)) or 0.9
+        )
+    snapshot["pot_top_raw_text"] = str(
+        getattr(table_context, "pot_top_raw_text", None) or ""
+    )
+    snapshot["pot_top_observed_chips"] = pot_chips
+    snapshot["pot_top_confidence"] = float(
+        _safe_float(getattr(table_context, "pot_top_confidence", None)) or 0.0
+    )
+    snapshot["pot_top_status"] = str(
+        getattr(table_context, "pot_top_status", "UNAVAILABLE") or "UNAVAILABLE"
+    )
+    snapshot["pot_center_raw_text"] = str(
+        getattr(table_context, "pot_center_raw_text", None) or ""
+    )
+    snapshot["pot_center_observed_chips"] = _safe_int(
+        getattr(table_context, "pot_center_observed_chips", None)
+    )
+    snapshot["pot_center_confidence"] = float(
+        _safe_float(getattr(table_context, "pot_center_confidence", None)) or 0.0
+    )
+    snapshot["pot_center_status"] = str(
+        getattr(table_context, "pot_center_status", "UNAVAILABLE") or "UNAVAILABLE"
+    )
+    snapshot["central_roi_semantic_mode"] = str(
+        getattr(table_context, "central_roi_semantic_mode", "ANTE") or "ANTE"
+    )
+    snapshot["central_roi_checkpoint_due"] = bool(
+        getattr(table_context, "central_roi_checkpoint_due", False)
+    )
+    snapshot["central_roi_ocr_performed"] = bool(
+        getattr(table_context, "central_roi_ocr_performed", False)
+    )
+    snapshot["pot_observation_street"] = str(
+        getattr(table_context, "pot_observation_street", None) or ""
+    ).lower() or None
+    snapshot["pot_observation_round_closed"] = bool(
+        getattr(table_context, "pot_observation_round_closed", False)
+    )
 
-    street = _stage_to_street(getattr(stage, "stage_code", None))
+    # Poker street is a table/board state, not the tournament stage banner.
+    # Prefer the frame parser's monotonic visual street and retain the old
+    # stage-code adapter only as compatibility fallback.
+    table_street = str(getattr(table_context, "street", "") or "").strip().lower()
+    street = (
+        table_street
+        if table_street in {"preflop", "flop", "turn", "river"}
+        else _stage_to_street(getattr(stage, "stage_code", None))
+    )
     if street is not None:
         snapshot["street"] = str(street)
-        snapshot["street_confidence"] = 0.75
+        snapshot["street_confidence"] = 0.9 if table_street == street else 0.75
 
     for seat in seats:
         seat_no = _safe_int(getattr(seat, "seat_no", None))
         if seat_no is None:
             continue
+        stack_value = _safe_int(getattr(seat, "stack_chips", None))
+        stack_trusted = bool(getattr(seat, "stack_trusted", False))
+        if stack_value is not None and stack_value >= 0 and stack_trusted:
+            snapshot["stack_chips_by_seat"][int(seat_no)] = int(stack_value)
+            snapshot["stack_observation_state_by_seat"][int(seat_no)] = (
+                "VALID_STACK_OBSERVATION"
+            )
+        elif str(getattr(seat, "stack_state_reason", "") or "") in {
+            "stack_overlay_occluded",
+            "showdown_overlay_occluded",
+        }:
+            snapshot["stack_observation_state_by_seat"][int(seat_no)] = (
+                "STACK_OVERLAY_CONTAMINATED"
+            )
+        elif getattr(seat, "stack_visible", None) is False:
+            snapshot["stack_observation_state_by_seat"][int(seat_no)] = "STACK_OCCLUDED"
+        else:
+            snapshot["stack_observation_state_by_seat"][int(seat_no)] = "STACK_UNRESOLVED"
         bet_amount = _seat_bet_amount_from_parsed_seat(seat)
         if bet_amount is not None:
             snapshot["bet_amount_by_seat"][int(seat_no)] = int(bet_amount)
@@ -1778,6 +1929,24 @@ def extract_table_anchor_stream(
             snapshot["issues"] = list(snapshot.get("issues") or []) + list(roi_issues or [])
         by_merge_pos[int(frame_pos)] = snapshot
         frame_rows.append(snapshot)
+
+    # Stack OCR is already performed upstream.  Convert consecutive trusted
+    # observations into a coarse support/veto signal without requiring exact
+    # chip arithmetic or introducing any new OCR work.
+    previous_stack_by_seat: Dict[int, int] = {}
+    for snapshot in frame_rows:
+        deltas: Dict[int, int] = {}
+        for seat_no, value in dict(snapshot.get("stack_chips_by_seat") or {}).items():
+            seat_idx = int(seat_no)
+            chips = int(value)
+            if seat_idx in previous_stack_by_seat:
+                deltas[seat_idx] = int(chips - previous_stack_by_seat[seat_idx])
+                if deltas[seat_idx] == 0:
+                    snapshot["stack_observation_state_by_seat"][seat_idx] = (
+                        "UNCHANGED_STACK"
+                    )
+            previous_stack_by_seat[seat_idx] = chips
+        snapshot["stack_delta_by_seat"] = deltas
 
     summary = _aggregate_stream_summary(frame_rows)
     total_elapsed = time.perf_counter() - runtime_diag_started

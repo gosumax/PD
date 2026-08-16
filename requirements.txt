@@ -5,3 +5,5 @@ Pillow
 ffmpeg-python
 pydantic
 requests
+google-genai
+openai

@@ -26,6 +26,7 @@ from .message import MessageOccurrence, OccurrenceStatus
 
 
 EXPLICIT_HAND_START_EVENT_TYPES = frozenset({"hand_start", "new_hand", "start_hand"})
+HAND_NUMBER_EVENT_TYPES = frozenset({"hand_number_observed", "hand_number_changed"})
 FORCED_BET_EVENT_TYPES = frozenset({"posts_ante", "posts_small_blind", "posts_big_blind"})
 RESULT_EVENT_TYPES = frozenset(
     {
@@ -56,8 +57,27 @@ NON_HAND_PROGRESS_EVENT_TYPES = frozenset(
         "blinds_set",
         "ante_set",
         "blind_level_up",
+        "hand_number_observed",
+        "hand_number_changed",
     }
 )
+
+
+@dataclass(frozen=True)
+class SmallBigBlindSignature:
+    sb_actor: str
+    sb_amount: int
+    bb_actor: str
+    bb_amount: int
+
+
+@dataclass(frozen=True)
+class BigBlindOnlySignature:
+    bb_actor: str
+    bb_amount: int
+
+
+BlindSignature = SmallBigBlindSignature | BigBlindOnlySignature
 
 
 class HandEvidence(BaseModel):
@@ -68,6 +88,15 @@ class HandEvidence(BaseModel):
     occurrence: MessageOccurrence
     event_type: Annotated[str, Field(strict=True, min_length=1)]
     actor: Annotated[str, Field(strict=True, min_length=1)] | None = None
+    raw_actor: Annotated[str, Field(strict=True, min_length=1)] | None = None
+    canonical_actor: Annotated[str, Field(strict=True, min_length=1)] | None = None
+    actor_seat: Annotated[int, Field(strict=True, ge=1)] | None = None
+    stable_identity_key: Annotated[str, Field(strict=True, min_length=1)] | None = None
+    identity_resolution_confidence: Annotated[float, Field(strict=True, ge=0.0, le=1.0)] | None = None
+    identity_resolution_source: Annotated[str, Field(strict=True, min_length=1)] | None = None
+    identity_trusted: bool | None = None
+    amount: Annotated[int, Field(strict=True, gt=0)] | None = None
+    hand_number_id: Annotated[str, Field(pattern=r"^\d{8,16}$")] | None = None
     confidence: BoundaryConfidence = InferenceEventStatus.CONFIRMED
     board_reset: bool = False
     pot_reset: bool = False
@@ -81,12 +110,32 @@ class HandEvidence(BaseModel):
             raise ValueError("event_type must not be blank")
         return value.strip().lower()
 
-    @field_validator("actor")
+    @field_validator(
+        "actor", "raw_actor", "canonical_actor", "stable_identity_key",
+        "identity_resolution_source",
+    )
     @classmethod
     def _actor_must_not_be_blank(cls, value: str | None) -> str | None:
         if value is not None and not value.strip():
             raise ValueError("actor must not be blank")
         return value.strip() if value is not None else None
+
+    def blind_identity_key(self) -> str | None:
+        """Return only trusted boundary identity; raw OCR is never a fallback."""
+
+        if self.identity_trusted is False:
+            return None
+        if self.stable_identity_key is not None:
+            return self.stable_identity_key
+        if self.actor_seat is not None:
+            return f"seat:{self.actor_seat}"
+        if self.canonical_actor is not None:
+            return f"player:{self.canonical_actor}"
+        # Backward-compatible typed/manual evidence used by existing callers.
+        # Production boundary evidence explicitly sets identity_trusted.
+        if self.identity_trusted is None and self.actor is not None:
+            return self.actor
+        return None
 
     @classmethod
     def from_event(
@@ -130,6 +179,48 @@ class HandEvidence(BaseModel):
             occurrence=occurrence,
             event_type=event_type,
             actor=actor,
+            raw_actor=(
+                str(payload.get("nick_raw") or payload.get("raw_actor") or "").strip()
+                or None
+            ),
+            canonical_actor=(
+                str(
+                    payload.get("boundary_canonical_actor")
+                    or payload.get("nick_resolved")
+                    or payload.get("canonical_actor")
+                    or ""
+                ).strip()
+                or None
+            ),
+            actor_seat=(
+                int(payload["boundary_actor_seat"])
+                if payload.get("boundary_actor_seat") is not None
+                else None
+            ),
+            stable_identity_key=(
+                str(payload.get("boundary_identity_key") or "").strip() or None
+            ),
+            identity_resolution_confidence=(
+                float(payload["boundary_identity_confidence"])
+                if payload.get("boundary_identity_confidence") is not None
+                else None
+            ),
+            identity_resolution_source=(
+                str(payload.get("boundary_identity_source") or "").strip() or None
+            ),
+            identity_trusted=(
+                bool(payload["boundary_identity_trusted"])
+                if payload.get("boundary_identity_trusted") is not None
+                else None
+            ),
+            amount=(
+                int(payload["amount"])
+                if payload.get("amount") is not None
+                and not isinstance(payload.get("amount"), bool)
+                and str(payload.get("amount")).strip().isdigit()
+                and int(payload["amount"]) > 0
+                else None
+            ),
             confidence=resolved_confidence,
             board_reset=board_reset,
             pot_reset=pot_reset,
@@ -154,6 +245,28 @@ class _TableTrackerState:
     seen_forced_actors: set[str] = field(default_factory=set)
     has_progress: bool = False
     has_soft_close: bool = False
+    last_blind_signature: BlindSignature | None = None
+    last_blind_signature_chat_timestamp: str | None = None
+    pending_signature_sb: HandEvidence | None = None
+    pending_ante_cycle_actors: set[str] = field(default_factory=set)
+    pending_ante_cycle_start_frame: int | None = None
+    last_blind_signature_observation: dict[str, Any] | None = None
+    blind_signature_counters: dict[str, int] = field(default_factory=lambda: {
+        "blind_signature_candidates": 0,
+        "blind_signature_complete": 0,
+        "blind_signature_incomplete": 0,
+        "blind_signature_same_as_cache": 0,
+        "blind_signature_changed": 0,
+        "hand_boundaries_created_from_signature": 0,
+        "blind_signature_bb_only_candidates": 0,
+        "blind_signature_bb_only_accepted": 0,
+        "blind_signature_hold_ambiguous": 0,
+        "blind_signature_replay_suppressed": 0,
+        "blind_signature_identity_normalized_same": 0,
+    })
+    blind_signature_log: list[dict[str, Any]] = field(default_factory=list)
+    current_hand_number: str | None = None
+    hand_number_transitions: list[dict[str, Any]] = field(default_factory=list)
 
 
 class HandTracker:
@@ -237,6 +350,9 @@ class HandTracker:
             if target is not None:
                 epoch_index = self._epoch_index_by_id(state, target.epoch_id)
                 if self._honor_replay_candidate(state, evidence, epoch_index):
+                    if evidence.event_type in {"posts_small_blind", "posts_big_blind"}:
+                        state.blind_signature_counters["blind_signature_replay_suppressed"] += 1
+                        self._log_replay_blind_observation(state, evidence)
                     state.last_input_frame = max(
                         int(state.last_input_frame or 0),
                         occurrence.last_absolute_frame_index,
@@ -263,6 +379,11 @@ class HandTracker:
         )
 
         if not state.epochs:
+            if evidence.event_type in HAND_NUMBER_EVENT_TYPES:
+                state.current_hand_number = evidence.hand_number_id
+            decision = self._observe_blind_signature(state, evidence)
+            if decision == "changed":
+                state.blind_signature_counters["hand_boundaries_created_from_signature"] += 1
             epoch_index = self._open_initial_epoch(state, evidence)
             return self._attach_current(state, epoch_index, evidence)
 
@@ -279,7 +400,9 @@ class HandTracker:
         """Consume a stream and return the deterministic all-table epoch view."""
 
         touched: set[str] = set()
-        for evidence in evidence_stream:
+        rows = list(evidence_stream)
+        rows = self._select_latest_complete_pairs_per_frame(rows)
+        for evidence in rows:
             if evidence.occurrence.table_id is not None:
                 touched.add(evidence.occurrence.table_id)
             self.observe(evidence)
@@ -317,7 +440,60 @@ class HandTracker:
     def debug_payload(self, table_id: str | None = None) -> dict[str, Any]:
         """Compact in-memory diagnostics; callers choose whether to persist it."""
 
-        return self.snapshot(table_id).model_dump(mode="json")
+        payload = self.snapshot(table_id).model_dump(mode="json")
+        states = (
+            [self._states[table_id]]
+            if table_id is not None and table_id in self._states
+            else ([] if table_id is not None else list(self._states.values()))
+        )
+        counters = {key: 0 for key in (
+            "blind_signature_candidates", "blind_signature_complete",
+            "blind_signature_incomplete", "blind_signature_same_as_cache",
+            "blind_signature_changed", "hand_boundaries_created_from_signature",
+            "blind_signature_bb_only_candidates", "blind_signature_bb_only_accepted",
+            "blind_signature_hold_ambiguous", "blind_signature_replay_suppressed",
+            "blind_signature_identity_normalized_same",
+        )}
+        for state in states:
+            for key, value in state.blind_signature_counters.items():
+                counters[key] += int(value)
+        payload["blind_signature_counters"] = counters
+        payload["blind_signature_log"] = [row for state in states for row in state.blind_signature_log]
+        payload["current_hand_number"] = next(
+            (state.current_hand_number for state in states if state.current_hand_number),
+            None,
+        )
+        payload["hand_number_transitions"] = [
+            row for state in states for row in state.hand_number_transitions
+        ]
+        return payload
+
+    @staticmethod
+    def _select_latest_complete_pairs_per_frame(rows: list[HandEvidence]) -> list[HandEvidence]:
+        """On one chat snapshot only the bottom-most complete SB/BB pair is current."""
+        by_frame: dict[int, list[int]] = {}
+        for index, row in enumerate(rows):
+            by_frame.setdefault(row.occurrence.first_absolute_frame_index, []).append(index)
+        suppress: set[int] = set()
+        for indices in by_frame.values():
+            pairs: list[tuple[int, int]] = []
+            pending_sb: int | None = None
+            for index in indices:
+                row = rows[index]
+                valid = row.actor is not None and row.amount is not None
+                if row.event_type == "posts_small_blind":
+                    pending_sb = index if valid else None
+                elif row.event_type == "posts_big_blind" and valid and pending_sb is not None:
+                    pairs.append((pending_sb, index))
+                    pending_sb = None
+            if len(pairs) > 1:
+                keep = set(pairs[-1])
+                for pair in pairs[:-1]:
+                    suppress.update(index for index in pair if index not in keep)
+        return [
+            row.model_copy(update={"event_type": "unknown"}) if index in suppress else row
+            for index, row in enumerate(rows)
+        ]
 
     def _observe_without_pending(
         self,
@@ -326,6 +502,63 @@ class HandTracker:
     ) -> HandEpoch | None:
         current = state.epochs[-1]
         event_type = evidence.event_type
+
+        if event_type in HAND_NUMBER_EVENT_TYPES:
+            observed = evidence.hand_number_id
+            if observed is None:
+                return self._attach_current(state, len(state.epochs) - 1, evidence)
+            before = state.current_hand_number
+            if before is None or observed == before or event_type == "hand_number_observed":
+                state.current_hand_number = observed
+                return self._attach_current(state, len(state.epochs) - 1, evidence)
+            state.current_hand_number = observed
+            state.hand_number_transitions.append({
+                "from": before,
+                "to": observed,
+                "absolute_frame_index": evidence.occurrence.first_absolute_frame_index,
+                "video_time_ms": evidence.occurrence.first_video_time_ms,
+                "occurrence_ref": evidence.occurrence.message_occurrence_id,
+            })
+            return self._split_immediately(
+                state,
+                evidence,
+                reasons=(HandBoundaryReason.HAND_NUMBER_CHANGE,),
+                confidence=InferenceEventStatus.CONFIRMED,
+            )
+
+        signature_decision = self._observe_blind_signature(state, evidence)
+        if state.current_hand_number is not None and signature_decision is not None:
+            # Tier-1 stable identity vetoes blind/ante cycles from delayed chat.
+            return self._attach_current(state, len(state.epochs) - 1, evidence)
+        if signature_decision in {"same", "hold_ambiguous"}:
+            return self._attach_current(state, len(state.epochs) - 1, evidence)
+        if signature_decision == "incomplete" and (
+            evidence.amount is not None or state.last_blind_signature is not None
+        ):
+            return self._attach_current(state, len(state.epochs) - 1, evidence)
+        if signature_decision in {"initial", "changed"} and (
+            state.has_progress or current.status is HandEpochStatus.CLOSED
+        ):
+            if signature_decision == "changed":
+                state.blind_signature_counters["hand_boundaries_created_from_signature"] += 1
+            return self._split_immediately(
+                state,
+                evidence,
+                reasons=(HandBoundaryReason.FORCED_BET_CYCLE,),
+                confidence=InferenceEventStatus.CONFIRMED,
+            )
+        if event_type in FORCED_BET_EVENT_TYPES and evidence.amount is not None:
+            # Trustworthy forced-bet rows are boundary-neutral until a complete
+            # SB/BB signature is accepted and differs from the cache.
+            return self._attach_current(state, len(state.epochs) - 1, evidence)
+
+        if (
+            current.status is HandEpochStatus.CLOSED
+            and state.last_blind_signature is not None
+        ):
+            # Once signature mode is active, a result/tail cannot manufacture
+            # the next hand.  Only the next changed complete SB/BB tuple can.
+            return self._attach_current(state, len(state.epochs) - 1, evidence)
 
         if current.status is HandEpochStatus.CLOSED:
             if self._is_closed_hand_tail(event_type):
@@ -370,7 +603,7 @@ class HandTracker:
             )
 
         reset_reasons = self._reset_reasons(evidence)
-        if reset_reasons and state.has_progress:
+        if reset_reasons and state.has_progress and state.current_hand_number is None:
             return self._split_immediately(
                 state,
                 evidence,
@@ -378,11 +611,400 @@ class HandTracker:
                 confidence=evidence.confidence,
             )
 
-        if event_type in FORCED_BET_EVENT_TYPES and state.has_progress:
+        if (
+            event_type in FORCED_BET_EVENT_TYPES
+            and state.has_progress
+            and state.current_hand_number is None
+        ):
             state.pending_boundary.append(evidence)
             return None
 
         return self._attach_current(state, len(state.epochs) - 1, evidence)
+
+    def _observe_blind_signature(
+        self, state: _TableTrackerState, evidence: HandEvidence
+    ) -> str | None:
+        if evidence.event_type in {"posts_ante", "ante_set"}:
+            if (
+                state.last_blind_signature is not None
+                and state.epochs
+                and state.epochs[-1].status is HandEpochStatus.CLOSED
+                and evidence.actor is not None
+                and evidence.occurrence.status is not OccurrenceStatus.REPLAY_CANDIDATE
+            ):
+                frame = evidence.occurrence.first_absolute_frame_index
+                if state.pending_ante_cycle_start_frame != frame:
+                    state.pending_ante_cycle_actors.clear()
+                state.pending_ante_cycle_actors.add(str(evidence.actor))
+                state.pending_ante_cycle_start_frame = frame
+            return None
+        if evidence.event_type == "posts_small_blind":
+            state.blind_signature_counters["blind_signature_candidates"] += 1
+            state.pending_signature_sb = evidence
+            if evidence.blind_identity_key() is None or evidence.amount is None:
+                state.blind_signature_counters["blind_signature_incomplete"] += 1
+                return "hold_ambiguous" if state.last_blind_signature is not None else "incomplete"
+            return "incomplete"
+        if evidence.event_type != "posts_big_blind":
+            return None
+        state.blind_signature_counters["blind_signature_candidates"] += 1
+        sb = state.pending_signature_sb
+        if evidence.blind_identity_key() is None or evidence.amount is None:
+            state.blind_signature_counters["blind_signature_incomplete"] += 1
+            state.blind_signature_counters["blind_signature_hold_ambiguous"] += 1
+            self._log_ambiguous_signature(state, evidence, sb=sb)
+            state.pending_signature_sb = None
+            return "hold_ambiguous" if state.last_blind_signature is not None else "incomplete"
+        if sb is None:
+            if (
+                isinstance(state.last_blind_signature, BigBlindOnlySignature)
+                and state.last_blind_signature.bb_actor == evidence.blind_identity_key()
+                and state.last_blind_signature.bb_amount == int(evidence.amount)
+            ):
+                state.blind_signature_counters["blind_signature_complete"] += 1
+                state.blind_signature_counters["blind_signature_same_as_cache"] += 1
+                self._log_signature(
+                    state,
+                    evidence,
+                    state.last_blind_signature,
+                    "same",
+                    sb_evidence=None,
+                )
+                return "same"
+            state.blind_signature_counters["blind_signature_bb_only_candidates"] += 1
+            if (
+                state.epochs
+                and state.epochs[-1].status is HandEpochStatus.CLOSED
+                and len(state.pending_ante_cycle_actors) >= 1
+                and state.pending_ante_cycle_start_frame
+                == evidence.occurrence.first_absolute_frame_index
+                and self._chat_cycle_is_new(state, evidence)
+                and evidence.occurrence.status is not OccurrenceStatus.REPLAY_CANDIDATE
+            ):
+                signature = BigBlindOnlySignature(
+                    str(evidence.blind_identity_key()), int(evidence.amount)
+                )
+                return self._accept_signature(
+                    state, evidence, signature, bb_only=True, sb_evidence=None
+                )
+            state.blind_signature_counters["blind_signature_incomplete"] += 1
+            return "incomplete" if state.last_blind_signature is not None else None
+        state.pending_signature_sb = None
+        if sb.blind_identity_key() is None or sb.amount is None:
+            state.blind_signature_counters["blind_signature_incomplete"] += 1
+            state.blind_signature_counters["blind_signature_hold_ambiguous"] += 1
+            self._log_ambiguous_signature(state, evidence, sb=sb)
+            return "hold_ambiguous" if state.last_blind_signature is not None else "incomplete"
+        signature = SmallBigBlindSignature(
+            str(sb.blind_identity_key()),
+            int(sb.amount),
+            str(evidence.blind_identity_key()),
+            int(evidence.amount),
+        )
+        return self._accept_signature(
+            state, evidence, signature, bb_only=False, sb_evidence=sb
+        )
+
+    def _accept_signature(
+        self,
+        state: _TableTrackerState,
+        evidence: HandEvidence,
+        signature: BlindSignature,
+        *,
+        bb_only: bool,
+        sb_evidence: HandEvidence | None,
+    ) -> str:
+        before = state.last_blind_signature
+        state.blind_signature_counters["blind_signature_complete"] += 1
+        if (
+            isinstance(before, SmallBigBlindSignature)
+            and isinstance(signature, SmallBigBlindSignature)
+            and before.sb_actor == signature.sb_actor
+            and before.bb_actor == signature.bb_actor
+            and before != signature
+            and (
+                (before.sb_amount != signature.sb_amount)
+                != (before.bb_amount != signature.bb_amount)
+            )
+        ):
+            # Blind roles cannot change their posted level inside one hand.
+            # With both stable seat identities unchanged, an amount-only drift
+            # is an OCR conflict, not evidence of a rotated forced-bet cycle.
+            state.blind_signature_counters["blind_signature_hold_ambiguous"] += 1
+            self._log_ambiguous_signature(state, evidence, sb=sb_evidence)
+            return "hold_ambiguous"
+        decision = "same" if before == signature else ("initial" if before is None else "changed")
+        if decision == "same":
+            state.blind_signature_counters["blind_signature_same_as_cache"] += 1
+            current_observation = self._signature_observation_payload(
+                evidence, sb=sb_evidence
+            )
+            cached_observation = state.last_blind_signature_observation or {}
+            if self._raw_signature_changed(cached_observation, current_observation):
+                state.blind_signature_counters[
+                    "blind_signature_identity_normalized_same"
+                ] += 1
+        else:
+            state.blind_signature_counters["blind_signature_changed"] += 1
+            state.last_blind_signature = signature
+            state.last_blind_signature_chat_timestamp = self._chat_timestamp(evidence)
+            state.last_blind_signature_observation = self._signature_observation_payload(
+                evidence, sb=sb_evidence
+            )
+            if bb_only:
+                state.blind_signature_counters["blind_signature_bb_only_accepted"] += 1
+            if before is None:
+                state.blind_signature_counters["hand_boundaries_created_from_signature"] += 1
+        self._log_signature(
+            state, evidence, signature, decision, before=before,
+            sb_evidence=sb_evidence,
+        )
+        if decision != "same":
+            state.pending_ante_cycle_actors.clear()
+            state.pending_ante_cycle_start_frame = None
+        return decision
+
+    @staticmethod
+    def _chat_timestamp(evidence: HandEvidence) -> str | None:
+        timestamps = evidence.occurrence.chat_timestamps
+        return timestamps[-1] if timestamps else None
+
+    def _chat_cycle_is_new(
+        self, state: _TableTrackerState, evidence: HandEvidence
+    ) -> bool:
+        """Reject a still-visible old block when both sides expose chat time."""
+
+        candidate = self._chat_timestamp(evidence)
+        cached = state.last_blind_signature_chat_timestamp
+        return candidate is None or cached is None or candidate != cached
+
+    def _log_signature(
+        self,
+        state: _TableTrackerState,
+        evidence: HandEvidence,
+        signature: BlindSignature,
+        decision: str,
+        *,
+        before: BlindSignature | None = None,
+        sb_evidence: HandEvidence | None,
+    ) -> None:
+        if isinstance(signature, SmallBigBlindSignature):
+            signature_type = "SB_BB"
+            sb_actor, sb_amount = signature.sb_actor, signature.sb_amount
+        else:
+            signature_type = "BB_ONLY"
+            sb_actor, sb_amount = None, None
+        observation = self._signature_observation_payload(evidence, sb=sb_evidence)
+        reason = {
+            "same": "stable_identity_and_amounts_match_cache",
+            "initial": "initial_complete_blind_signature",
+            "changed": "stable_identity_or_amount_changed",
+        }.get(decision, decision)
+        state.blind_signature_log.append({
+            "timestamp_frame": evidence.occurrence.first_absolute_frame_index,
+            "video_timestamp_ms": evidence.occurrence.first_video_time_ms,
+            "video_timestamp_sec": (
+                round(evidence.occurrence.first_video_time_ms / 1000.0, 3)
+                if evidence.occurrence.first_video_time_ms is not None
+                else None
+            ),
+            "signature_type": signature_type,
+            "sb_actor": sb_actor, "sb_amount": sb_amount,
+            "bb_actor": signature.bb_actor, "bb_amount": signature.bb_amount,
+            **observation,
+            "cache_before": self._signature_payload(before),
+            "decision": ("CHANGED" if decision == "initial" else decision.upper()),
+            "decision_class": "NEW" if decision in {"initial", "changed"} else "SAME",
+            "reason": reason,
+            "candidate_signature": self._signature_payload(signature),
+            "cache_after": self._signature_payload(state.last_blind_signature),
+            "ante_cycle_start_frame": state.pending_ante_cycle_start_frame,
+            "ante_cycle_actor_count": len(state.pending_ante_cycle_actors),
+            "ante_cycle_id": (
+                f"frame:{state.pending_ante_cycle_start_frame}"
+                if state.pending_ante_cycle_start_frame is not None
+                else None
+            ),
+        })
+
+    @staticmethod
+    def _signature_observation_payload(
+        evidence: HandEvidence,
+        *,
+        sb: HandEvidence | None,
+    ) -> dict[str, Any]:
+        def identity_payload(prefix: str, row: HandEvidence | None) -> dict[str, Any]:
+            if row is None:
+                return {
+                    f"{prefix}_raw_actor": None,
+                    f"{prefix}_canonical_actor": None,
+                    f"{prefix}_seat": None,
+                    f"{prefix}_identity_key": None,
+                    f"{prefix}_identity_confidence": None,
+                    f"{prefix}_identity_source": None,
+                    f"{prefix}_identity_trusted": None,
+                }
+            return {
+                f"{prefix}_raw_actor": row.raw_actor or row.actor,
+                f"{prefix}_canonical_actor": row.canonical_actor or row.actor,
+                f"{prefix}_seat": row.actor_seat,
+                f"{prefix}_identity_key": row.blind_identity_key(),
+                f"{prefix}_identity_confidence": row.identity_resolution_confidence,
+                f"{prefix}_identity_source": row.identity_resolution_source,
+                f"{prefix}_identity_trusted": row.identity_trusted,
+            }
+
+        return {
+            **identity_payload("sb", sb),
+            **identity_payload("bb", evidence),
+            "sb_observed_amount": sb.amount if sb is not None else None,
+            "bb_observed_amount": evidence.amount,
+        }
+
+    @staticmethod
+    def _raw_signature_changed(
+        cached: Mapping[str, Any],
+        current: Mapping[str, Any],
+    ) -> bool:
+        return any(
+            cached.get(key) != current.get(key)
+            for key in ("sb_raw_actor", "bb_raw_actor")
+            if cached.get(key) is not None or current.get(key) is not None
+        )
+
+    def _log_ambiguous_signature(
+        self,
+        state: _TableTrackerState,
+        evidence: HandEvidence,
+        *,
+        sb: HandEvidence | None,
+    ) -> None:
+        observation = self._signature_observation_payload(evidence, sb=sb)
+        state.blind_signature_log.append({
+            "timestamp_frame": evidence.occurrence.first_absolute_frame_index,
+            "video_timestamp_ms": evidence.occurrence.first_video_time_ms,
+            "video_timestamp_sec": (
+                round(evidence.occurrence.first_video_time_ms / 1000.0, 3)
+                if evidence.occurrence.first_video_time_ms is not None
+                else None
+            ),
+            "signature_type": "SB_BB" if sb is not None else "BB_ONLY",
+            "sb_actor": sb.blind_identity_key() if sb is not None else None,
+            "sb_amount": sb.amount if sb is not None else None,
+            "bb_actor": evidence.blind_identity_key(),
+            "bb_amount": evidence.amount,
+            **observation,
+            "cache_before": self._signature_payload(state.last_blind_signature),
+            "decision": "HOLD_AMBIGUOUS",
+            "decision_class": "HOLD_AMBIGUOUS",
+            "reason": "blind_actor_identity_untrusted_or_unresolved",
+            "candidate_signature": {
+                "type": "SB_BB" if sb is not None else "BB_ONLY",
+                "sb_actor": sb.blind_identity_key() if sb is not None else None,
+                "sb_amount": sb.amount if sb is not None else None,
+                "bb_actor": evidence.blind_identity_key(),
+                "bb_amount": evidence.amount,
+            },
+            "cache_after": self._signature_payload(state.last_blind_signature),
+            "ante_cycle_start_frame": state.pending_ante_cycle_start_frame,
+            "ante_cycle_actor_count": len(state.pending_ante_cycle_actors),
+            "ante_cycle_id": (
+                f"frame:{state.pending_ante_cycle_start_frame}"
+                if state.pending_ante_cycle_start_frame is not None
+                else None
+            ),
+        })
+
+    def _log_replay_blind_observation(
+        self,
+        state: _TableTrackerState,
+        evidence: HandEvidence,
+    ) -> None:
+        observation = self._signature_observation_payload(evidence, sb=None)
+        if evidence.event_type == "posts_small_blind":
+            for suffix in (
+                "raw_actor", "canonical_actor", "seat", "identity_key",
+                "identity_confidence", "identity_source", "identity_trusted",
+            ):
+                observation[f"sb_{suffix}"] = observation[f"bb_{suffix}"]
+                observation[f"bb_{suffix}"] = None
+            observation["sb_observed_amount"] = evidence.amount
+            observation["bb_observed_amount"] = None
+        state.blind_signature_log.append({
+            "timestamp_frame": evidence.occurrence.first_absolute_frame_index,
+            "video_timestamp_ms": evidence.occurrence.first_video_time_ms,
+            "video_timestamp_sec": (
+                round(evidence.occurrence.first_video_time_ms / 1000.0, 3)
+                if evidence.occurrence.first_video_time_ms is not None
+                else None
+            ),
+            "signature_type": (
+                "BB_ONLY" if evidence.event_type == "posts_big_blind" else "SB_PENDING"
+            ),
+            "sb_actor": None,
+            "sb_amount": None,
+            "bb_actor": (
+                evidence.blind_identity_key()
+                if evidence.event_type == "posts_big_blind"
+                else None
+            ),
+            "bb_amount": evidence.amount if evidence.event_type == "posts_big_blind" else None,
+            **observation,
+            "cache_before": self._signature_payload(state.last_blind_signature),
+            "decision": "REPLAY",
+            "decision_class": "REPLAY",
+            "reason": "message_occurrence_replay_candidate_honored",
+            "candidate_signature": {
+                "type": (
+                    "SB_PENDING"
+                    if evidence.event_type == "posts_small_blind"
+                    else "BB_ONLY"
+                ),
+                "sb_actor": (
+                    evidence.blind_identity_key()
+                    if evidence.event_type == "posts_small_blind"
+                    else None
+                ),
+                "sb_amount": (
+                    evidence.amount
+                    if evidence.event_type == "posts_small_blind"
+                    else None
+                ),
+                "bb_actor": (
+                    evidence.blind_identity_key()
+                    if evidence.event_type == "posts_big_blind"
+                    else None
+                ),
+                "bb_amount": (
+                    evidence.amount
+                    if evidence.event_type == "posts_big_blind"
+                    else None
+                ),
+            },
+            "cache_after": self._signature_payload(state.last_blind_signature),
+            "ante_cycle_start_frame": state.pending_ante_cycle_start_frame,
+            "ante_cycle_actor_count": len(state.pending_ante_cycle_actors),
+            "ante_cycle_id": (
+                f"frame:{state.pending_ante_cycle_start_frame}"
+                if state.pending_ante_cycle_start_frame is not None
+                else None
+            ),
+        })
+
+    @staticmethod
+    def _signature_payload(signature: BlindSignature | None) -> dict[str, Any] | None:
+        if signature is None:
+            return None
+        if isinstance(signature, SmallBigBlindSignature):
+            return {
+                "type": "SB_BB", "sb_actor": signature.sb_actor,
+                "sb_amount": signature.sb_amount, "bb_actor": signature.bb_actor,
+                "bb_amount": signature.bb_amount,
+            }
+        return {
+            "type": "BB_ONLY", "sb_actor": None, "sb_amount": None,
+            "bb_actor": signature.bb_actor, "bb_amount": signature.bb_amount,
+        }
 
     def _resolve_pending_boundary(
         self,
@@ -390,6 +1012,15 @@ class HandTracker:
         evidence: HandEvidence,
     ) -> HandEpoch | None:
         event_type = evidence.event_type
+        if event_type in HAND_NUMBER_EVENT_TYPES:
+            self._flush_pending_into_current(state)
+            return self._observe_without_pending(state, evidence)
+        if (
+            state.current_hand_number is not None
+            and event_type not in EXPLICIT_HAND_START_EVENT_TYPES
+        ):
+            self._flush_pending_into_current(state)
+            return self._observe_without_pending(state, evidence)
         if event_type in FORCED_BET_EVENT_TYPES:
             state.pending_boundary.append(evidence)
             if self._forced_cycle_is_structural(state.pending_boundary):
@@ -503,6 +1134,9 @@ class HandTracker:
     def _flush_pending_at_stream_end(self, state: _TableTrackerState) -> None:
         if not state.pending_boundary:
             return
+        if state.current_hand_number is not None:
+            self._flush_pending_into_current(state)
+            return
         if all(
             row.occurrence.status is OccurrenceStatus.REPLAY_CANDIDATE
             for row in state.pending_boundary
@@ -523,7 +1157,11 @@ class HandTracker:
         state: _TableTrackerState,
         evidence: HandEvidence,
     ) -> int:
-        if evidence.event_type in EXPLICIT_HAND_START_EVENT_TYPES:
+        if evidence.event_type in HAND_NUMBER_EVENT_TYPES and evidence.hand_number_id:
+            reasons = (HandBoundaryReason.HAND_NUMBER_CHANGE,)
+            confidence = InferenceEventStatus.CONFIRMED
+            partial = True
+        elif evidence.event_type in EXPLICIT_HAND_START_EVENT_TYPES:
             reasons = (HandBoundaryReason.EXPLICIT_HAND_START,)
             confidence = InferenceEventStatus.CONFIRMED
             partial = False
@@ -920,6 +1558,7 @@ __all__ = [
     "ACTION_EVENT_TYPES",
     "EXPLICIT_HAND_START_EVENT_TYPES",
     "FORCED_BET_EVENT_TYPES",
+    "HAND_NUMBER_EVENT_TYPES",
     "HandEvidence",
     "HandTracker",
     "RESULT_EVENT_TYPES",

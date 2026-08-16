@@ -1,0 +1,632 @@
+"""Independent, mutation-free-input shadow judge for No-Limit Hold'em."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Mapping, Sequence
+
+from .models import (
+    BETTING_STREETS,
+    STREET_RANK,
+    EventRulesResult,
+    HandRulesStatus,
+    PlayerRulesState,
+    RuleAction,
+    RuleEvent,
+    RuleReason,
+    RulesStatus,
+    unique_names,
+)
+
+
+ALL_IN_ACTIONS = {
+    RuleAction.CALL_ALL_IN,
+    RuleAction.BET_ALL_IN,
+    RuleAction.RAISE_TO_ALL_IN,
+}
+FORCED_ACTIONS = {RuleAction.ANTE, RuleAction.SMALL_BLIND, RuleAction.BIG_BLIND}
+
+
+def _safe_int(value: Any) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+@dataclass(frozen=True)
+class RulesConfig:
+    epoch_id: str
+    players: tuple[str, ...]
+    seat_by_player: Mapping[str, int | None]
+    starting_stacks: Mapping[str, int | None]
+    big_blind: int
+    action_order_by_street: Mapping[str, Sequence[str]]
+    order_authoritative_by_street: Mapping[str, bool]
+    forced_bets_already_reflected: bool = False
+
+
+class ShadowNLHERulesEngine:
+    """Validate an observed sequence without changing or repairing it."""
+
+    def __init__(self, config: RulesConfig) -> None:
+        names = unique_names(config.players)
+        if len(names) < 2:
+            raise ValueError("shadow NLHE state requires at least two players")
+        self.config = config
+        self.players = {
+            actor: PlayerRulesState(
+                actor=actor,
+                seat=_safe_int(config.seat_by_player.get(actor)),
+                remaining_stack=_safe_int(config.starting_stacks.get(actor)),
+            )
+            for actor in names
+        }
+        self.current_street = "preflop"
+        self.current_target = 0
+        self.last_full_raise_increment = max(1, int(config.big_blind or 0))
+        self.minimum_bet = max(1, int(config.big_blind or 0))
+        self.current_aggressor: str | None = None
+        self.pending_responders = set(names)
+        self.current_order = self._order_for("preflop")
+        self.order_authoritative = bool(
+            config.order_authoritative_by_street.get("preflop", False)
+        )
+        self.last_actor: str | None = None
+        self.street_closed = False
+        self.hand_closed = False
+        self.won_by_folds = False
+        self.state_uncertain = False
+        self.transition_blocked = False
+        self.seen_event_ids: set[str] = set()
+        self.results: list[EventRulesResult] = []
+        self.violations: list[dict[str, Any]] = []
+
+    @property
+    def live_players(self) -> set[str]:
+        return {name for name, state in self.players.items() if not state.folded}
+
+    @property
+    def eligible_players(self) -> set[str]:
+        return {
+            name
+            for name, state in self.players.items()
+            if not state.folded and not state.all_in
+        }
+
+    def owed(self, actor: str) -> int:
+        return max(0, self.current_target - self.players[actor].street_contribution)
+
+    def _order_for(self, street: str) -> tuple[str, ...]:
+        supplied = tuple(
+            actor
+            for actor in self.config.action_order_by_street.get(street, ())
+            if actor in self.players
+        )
+        return unique_names(supplied + tuple(self.players))
+
+    def _expected_actor(self) -> str | None:
+        pending = self.pending_responders & self.eligible_players
+        if not pending:
+            return None
+        if not self.current_order:
+            return None
+        if self.last_actor in self.current_order:
+            start = (self.current_order.index(self.last_actor) + 1) % len(self.current_order)
+        else:
+            start = 0
+        for offset in range(len(self.current_order)):
+            actor = self.current_order[(start + offset) % len(self.current_order)]
+            if actor in pending:
+                return actor
+        return None
+
+    def _raise_reopened(self, actor: str) -> bool:
+        player = self.players[actor]
+        if player.last_action_target is None:
+            return True
+        threshold = player.reopen_threshold or self.last_full_raise_increment
+        return (self.current_target - player.last_action_target) >= threshold
+
+    def _snapshot_result(
+        self,
+        event: RuleEvent,
+        *,
+        status: RulesStatus,
+        reason: RuleReason,
+        target_before: int,
+        contribution_before: int | None,
+        owed_before: int | None,
+        reopened_before: bool | None = None,
+        details: Mapping[str, Any] | None = None,
+    ) -> EventRulesResult:
+        player = self.players.get(str(event.actor or ""))
+        result = EventRulesResult(
+            event_id=event.event_id,
+            event_order=event.order,
+            actor=event.actor,
+            seat=event.seat,
+            street=event.street,
+            action=event.action.value,
+            amount=event.target if event.action in {RuleAction.RAISE_TO, RuleAction.RAISE_TO_ALL_IN} else event.amount,
+            status=status,
+            reason_code=reason,
+            target_before=target_before,
+            target_after=self.current_target,
+            contribution_before=contribution_before,
+            contribution_after=None if player is None else player.street_contribution,
+            owed_before=owed_before,
+            # Expose the next legal full-raise target in the resulting state.
+            # The event's own legality used the pre-event increment separately.
+            min_full_raise=self.current_target + self.last_full_raise_increment,
+            last_full_raise_increment=self.last_full_raise_increment,
+            pending_responders_after=tuple(sorted(self.pending_responders)),
+            folded_after=tuple(sorted(name for name, row in self.players.items() if row.folded)),
+            all_in_after=tuple(sorted(name for name, row in self.players.items() if row.all_in)),
+            street_closed_after=self.street_closed,
+            action_reopened_before=reopened_before,
+            details=dict(details or {}),
+        )
+        self.results.append(result)
+        if status is RulesStatus.ILLEGAL:
+            self.violations.append(result.public())
+        return result
+
+    def _reject(
+        self,
+        event: RuleEvent,
+        reason: RuleReason,
+        *,
+        status: RulesStatus = RulesStatus.ILLEGAL,
+        target_before: int,
+        contribution_before: int | None,
+        owed_before: int | None,
+        reopened_before: bool | None = None,
+        details: Mapping[str, Any] | None = None,
+    ) -> EventRulesResult:
+        if status is RulesStatus.UNRESOLVED:
+            self.state_uncertain = True
+        return self._snapshot_result(
+            event,
+            status=status,
+            reason=reason,
+            target_before=target_before,
+            contribution_before=contribution_before,
+            owed_before=owed_before,
+            reopened_before=reopened_before,
+            details=details,
+        )
+
+    def apply_forced(self, event: RuleEvent) -> EventRulesResult:
+        before_target = self.current_target
+        if event.event_id in self.seen_event_ids:
+            return self._snapshot_result(
+                event, status=RulesStatus.LEGAL, reason=RuleReason.DUPLICATE_EVENT_IGNORED,
+                target_before=before_target, contribution_before=None, owed_before=None,
+                details={"idempotent": True},
+            )
+        actor = str(event.actor or "")
+        before_contribution = self.players[actor].street_contribution if actor in self.players else None
+        if not actor or actor not in self.players:
+            return self._reject(
+                event, RuleReason.UNRESOLVED_ACTOR, status=RulesStatus.UNRESOLVED,
+                target_before=before_target, contribution_before=before_contribution, owed_before=None,
+            )
+        amount = _safe_int(event.amount)
+        if amount is None or amount < 0:
+            return self._reject(
+                event, RuleReason.UNRESOLVED_AMOUNT, status=RulesStatus.UNRESOLVED,
+                target_before=before_target, contribution_before=before_contribution, owed_before=None,
+            )
+        player = self.players[actor]
+        if (
+            not self.config.forced_bets_already_reflected
+            and player.remaining_stack is not None
+            and amount > player.remaining_stack
+        ):
+            self.state_uncertain = True
+            return self._reject(
+                event, RuleReason.ILLEGAL_AMOUNT_EXCEEDS_STACK,
+                target_before=before_target, contribution_before=before_contribution, owed_before=None,
+                details={"stack": player.remaining_stack, "forced_amount": amount},
+            )
+        player.total_contribution += amount
+        if player.remaining_stack is not None and not self.config.forced_bets_already_reflected:
+            player.remaining_stack = max(0, player.remaining_stack - amount)
+            if player.remaining_stack == 0:
+                player.all_in = True
+                self.pending_responders.discard(actor)
+        if event.action is not RuleAction.ANTE:
+            player.street_contribution += amount
+            self.current_target = max(self.current_target, player.street_contribution)
+        if event.action is RuleAction.BIG_BLIND:
+            self.minimum_bet = max(1, amount)
+            self.last_full_raise_increment = max(1, amount)
+        reason = {
+            RuleAction.ANTE: RuleReason.LEGAL_ANTE,
+            RuleAction.SMALL_BLIND: RuleReason.LEGAL_SMALL_BLIND,
+            RuleAction.BIG_BLIND: RuleReason.LEGAL_BIG_BLIND,
+        }[event.action]
+        self.seen_event_ids.add(event.event_id)
+        return self._snapshot_result(
+            event, status=RulesStatus.LEGAL, reason=reason,
+            target_before=before_target, contribution_before=before_contribution, owed_before=None,
+        )
+
+    def transition_street(self, street: str, *, source_event: RuleEvent) -> EventRulesResult | None:
+        target = str(street or "").lower()
+        if target == self.current_street:
+            return None
+        before_target = self.current_target
+        if target not in BETTING_STREETS or STREET_RANK[target] != STREET_RANK[self.current_street] + 1:
+            self.transition_blocked = True
+            self.state_uncertain = True
+            return self._reject(
+                source_event, RuleReason.ILLEGAL_STREET_TRANSITION,
+                target_before=before_target, contribution_before=None, owed_before=None,
+                details={"from_street": self.current_street, "to_street": target},
+            )
+        pending = sorted(self.pending_responders & self.eligible_players)
+        if len(self.live_players) > 1 and (pending or not self.street_closed):
+            self.transition_blocked = True
+            self.state_uncertain = True
+            return self._reject(
+                source_event, RuleReason.ILLEGAL_STREET_TRANSITION_WITH_PENDING_RESPONDERS,
+                target_before=before_target, contribution_before=None, owed_before=None,
+                details={"from_street": self.current_street, "to_street": target, "pending": pending},
+            )
+        self.current_street = target
+        self.current_target = 0
+        self.current_aggressor = None
+        self.last_full_raise_increment = self.minimum_bet
+        self.current_order = self._order_for(target)
+        self.order_authoritative = bool(self.config.order_authoritative_by_street.get(target, False))
+        self.pending_responders = set(self.eligible_players)
+        self.last_actor = None
+        self.street_closed = not bool(self.pending_responders)
+        self.transition_blocked = False
+        for player in self.players.values():
+            player.street_contribution = 0
+            player.last_action_target = None
+            player.reopen_threshold = None
+        return None
+
+    def apply(self, event: RuleEvent) -> EventRulesResult:
+        if event.action in FORCED_ACTIONS:
+            return self.apply_forced(event)
+        if event.event_id in self.seen_event_ids:
+            return self._snapshot_result(
+                event, status=RulesStatus.LEGAL, reason=RuleReason.DUPLICATE_EVENT_IGNORED,
+                target_before=self.current_target, contribution_before=None, owed_before=None,
+                details={"idempotent": True},
+            )
+        if self.transition_blocked and event.street != self.current_street:
+            return self._reject(
+                event, RuleReason.UNRESOLVED_RULE_STATE, status=RulesStatus.UNRESOLVED,
+                target_before=self.current_target, contribution_before=None, owed_before=None,
+                details={"missing_prerequisite": "previous street transition was illegal"},
+            )
+        if event.street != self.current_street and event.action not in {RuleAction.RETURN, RuleAction.SHOWDOWN, RuleAction.HAND_END}:
+            transition = self.transition_street(event.street, source_event=event)
+            if transition is not None:
+                return transition
+        target_before = self.current_target
+        actor = str(event.actor or "")
+        player = self.players.get(actor)
+        contribution_before = None if player is None else player.street_contribution
+        owed_before = None if player is None else self.owed(actor)
+        if event.action is RuleAction.RETURN:
+            return self._apply_return(event, target_before)
+        if event.action in {RuleAction.SHOWDOWN, RuleAction.HAND_END}:
+            return self._apply_terminal(event, target_before)
+        if self.hand_closed:
+            return self._reject(
+                event, RuleReason.ILLEGAL_ACTION_AFTER_HAND_CLOSED,
+                target_before=target_before, contribution_before=contribution_before, owed_before=owed_before,
+            )
+        if not actor or player is None:
+            return self._reject(
+                event, RuleReason.UNRESOLVED_ACTOR, status=RulesStatus.UNRESOLVED,
+                target_before=target_before, contribution_before=contribution_before, owed_before=owed_before,
+            )
+        if player.folded:
+            return self._reject(
+                event, RuleReason.ILLEGAL_ACTION_AFTER_FOLD,
+                target_before=target_before, contribution_before=contribution_before, owed_before=owed_before,
+            )
+        if player.all_in:
+            return self._reject(
+                event, RuleReason.ILLEGAL_ACTION_AFTER_ALL_IN,
+                target_before=target_before, contribution_before=contribution_before, owed_before=owed_before,
+            )
+        expected = self._expected_actor()
+        order_gap = bool(
+            self.order_authoritative and expected is not None and expected != actor
+        )
+        if order_gap:
+            self.state_uncertain = True
+        reopened = self._raise_reopened(actor)
+        validation = self._validate_action(event, player, owed_before or 0, reopened)
+        if validation is not None:
+            status, reason, details = validation
+            return self._reject(
+                event, reason, status=status, target_before=target_before,
+                contribution_before=contribution_before, owed_before=owed_before,
+                reopened_before=reopened, details=details,
+            )
+        reason = self._apply_legal_action(event, player, owed_before or 0)
+        self.seen_event_ids.add(event.event_id)
+        if order_gap:
+            return self._snapshot_result(
+                event,
+                status=RulesStatus.UNRESOLVED,
+                reason=RuleReason.UNRESOLVED_ORDER_GAP,
+                target_before=target_before,
+                contribution_before=contribution_before,
+                owed_before=owed_before,
+                reopened_before=reopened,
+                details={"expected_actor": expected, "observed_actor": actor, "local_action_reason": reason.value},
+            )
+        return self._snapshot_result(
+            event, status=RulesStatus.LEGAL, reason=reason,
+            target_before=target_before, contribution_before=contribution_before,
+            owed_before=owed_before, reopened_before=reopened,
+        )
+
+    def _validate_action(
+        self, event: RuleEvent, player: PlayerRulesState, owed: int, reopened: bool
+    ) -> tuple[RulesStatus, RuleReason, dict[str, Any]] | None:
+        action = event.action
+        amount = _safe_int(event.amount)
+        stack = player.remaining_stack
+        if action in ALL_IN_ACTIONS:
+            committed = (
+                (_safe_int(event.target) or 0) - player.street_contribution
+                if action is RuleAction.RAISE_TO_ALL_IN
+                else amount
+            )
+            if stack is None:
+                return RulesStatus.UNRESOLVED, RuleReason.UNRESOLVED_STACK, {}
+            if committed != stack:
+                return (
+                    RulesStatus.ILLEGAL,
+                    RuleReason.ILLEGAL_ALL_IN_AMOUNT_MISMATCH,
+                    {"remaining_stack": stack, "player_increment": committed},
+                )
+        if action is RuleAction.CHECK and owed > 0:
+            return RulesStatus.ILLEGAL, RuleReason.ILLEGAL_CHECK_FACING_BET, {}
+        if action in {RuleAction.CALL, RuleAction.CALL_ALL_IN}:
+            if owed <= 0:
+                return RulesStatus.ILLEGAL, RuleReason.ILLEGAL_CALL_NOTHING_TO_CALL, {}
+            if amount is None:
+                return RulesStatus.UNRESOLVED, RuleReason.UNRESOLVED_AMOUNT, {}
+            if amount > owed:
+                return RulesStatus.ILLEGAL, RuleReason.ILLEGAL_CALL_AMOUNT, {"expected": owed}
+            if amount < owed:
+                if action is not RuleAction.CALL_ALL_IN:
+                    return RulesStatus.ILLEGAL, RuleReason.ILLEGAL_CALL_AMOUNT, {"expected": owed}
+                if stack is None:
+                    return RulesStatus.UNRESOLVED, RuleReason.UNRESOLVED_STACK, {}
+                if amount != stack:
+                    return RulesStatus.ILLEGAL, RuleReason.ILLEGAL_CALL_AMOUNT, {"expected_all_in": stack}
+            elif stack is not None and amount > stack:
+                return RulesStatus.ILLEGAL, RuleReason.ILLEGAL_AMOUNT_EXCEEDS_STACK, {"stack": stack}
+        if action in {RuleAction.BET, RuleAction.BET_ALL_IN}:
+            if self.current_target != 0:
+                return RulesStatus.ILLEGAL, RuleReason.ILLEGAL_BET_FACING_BET, {}
+            if amount is None or amount <= 0:
+                return RulesStatus.UNRESOLVED, RuleReason.UNRESOLVED_AMOUNT, {}
+            if stack is not None and amount > stack:
+                return RulesStatus.ILLEGAL, RuleReason.ILLEGAL_AMOUNT_EXCEEDS_STACK, {"stack": stack}
+            if amount < self.minimum_bet:
+                if action is not RuleAction.BET_ALL_IN:
+                    return RulesStatus.ILLEGAL, RuleReason.ILLEGAL_BET_BELOW_MINIMUM, {}
+                if stack is None:
+                    return RulesStatus.UNRESOLVED, RuleReason.UNRESOLVED_STACK, {}
+                if amount != stack:
+                    return RulesStatus.ILLEGAL, RuleReason.ILLEGAL_BET_BELOW_MINIMUM, {"stack": stack}
+        if action in {RuleAction.RAISE_TO, RuleAction.RAISE_TO_ALL_IN}:
+            new_target = _safe_int(event.target)
+            if self.current_target <= 0:
+                return RulesStatus.ILLEGAL, RuleReason.ILLEGAL_RAISE_WITHOUT_BET, {}
+            if not reopened:
+                return RulesStatus.ILLEGAL, RuleReason.ILLEGAL_RAISE_NOT_REOPENED, {}
+            if new_target is None:
+                return RulesStatus.UNRESOLVED, RuleReason.UNRESOLVED_AMOUNT, {}
+            if new_target <= self.current_target:
+                return RulesStatus.ILLEGAL, RuleReason.ILLEGAL_RAISE_NOT_ABOVE_TARGET, {}
+            actor_increment = new_target - player.street_contribution
+            if stack is not None and actor_increment > stack:
+                return RulesStatus.ILLEGAL, RuleReason.ILLEGAL_AMOUNT_EXCEEDS_STACK, {"stack": stack}
+            raise_increment = new_target - self.current_target
+            if raise_increment < self.last_full_raise_increment:
+                if action is not RuleAction.RAISE_TO_ALL_IN:
+                    return RulesStatus.ILLEGAL, RuleReason.ILLEGAL_RAISE_BELOW_MINIMUM, {}
+                if stack is None:
+                    return RulesStatus.UNRESOLVED, RuleReason.UNRESOLVED_STACK, {}
+                if actor_increment != stack:
+                    return RulesStatus.ILLEGAL, RuleReason.ILLEGAL_RAISE_BELOW_MINIMUM, {"stack": stack}
+        return None
+
+    def _apply_legal_action(
+        self, event: RuleEvent, player: PlayerRulesState, owed: int
+    ) -> RuleReason:
+        action = event.action
+        old_target = self.current_target
+        amount = _safe_int(event.amount) or 0
+        reason = RuleReason.LEGAL_FOLD
+        if action is RuleAction.FOLD:
+            player.folded = True
+            self.pending_responders.discard(player.actor)
+            reason = RuleReason.LEGAL_FOLD
+        elif action is RuleAction.CHECK:
+            self.pending_responders.discard(player.actor)
+            reason = RuleReason.LEGAL_CHECK
+        elif action in {RuleAction.CALL, RuleAction.CALL_ALL_IN}:
+            self._commit(player, amount)
+            self.pending_responders.discard(player.actor)
+            reason = RuleReason.LEGAL_SHORT_ALL_IN_CALL if amount < owed else RuleReason.LEGAL_CALL
+        elif action in {RuleAction.BET, RuleAction.BET_ALL_IN}:
+            self._commit(player, amount)
+            self.current_target = player.street_contribution
+            self.current_aggressor = player.actor
+            if amount >= self.minimum_bet:
+                self.last_full_raise_increment = amount
+            self.pending_responders = {
+                actor for actor in self.eligible_players if actor != player.actor and self.owed(actor) > 0
+            }
+            reason = RuleReason.LEGAL_ALL_IN_BET if action is RuleAction.BET_ALL_IN else RuleReason.LEGAL_BET
+        elif action in {RuleAction.RAISE_TO, RuleAction.RAISE_TO_ALL_IN}:
+            new_target = int(event.target or 0)
+            actor_increment = new_target - player.street_contribution
+            raise_increment = new_target - old_target
+            self._commit(player, actor_increment)
+            self.current_target = new_target
+            self.current_aggressor = player.actor
+            full = raise_increment >= self.last_full_raise_increment
+            if full:
+                self.last_full_raise_increment = raise_increment
+                reason = RuleReason.LEGAL_FULL_RAISE
+            else:
+                reason = RuleReason.LEGAL_SHORT_ALL_IN_RAISE
+            self.pending_responders = {
+                actor for actor in self.eligible_players if actor != player.actor and self.owed(actor) > 0
+            }
+        player.last_action_target = self.current_target
+        player.reopen_threshold = self.last_full_raise_increment
+        self.last_actor = player.actor
+        if len(self.live_players) == 1:
+            self.hand_closed = True
+            self.won_by_folds = True
+            self.pending_responders.clear()
+            self.street_closed = True
+        else:
+            self.pending_responders &= self.eligible_players
+            self.street_closed = not self.pending_responders and all(
+                state.folded or state.all_in or self.owed(actor) == 0
+                for actor, state in self.players.items()
+            )
+        return reason
+
+    def _commit(self, player: PlayerRulesState, amount: int) -> None:
+        player.street_contribution += amount
+        player.total_contribution += amount
+        if player.remaining_stack is not None:
+            player.remaining_stack -= amount
+            if player.remaining_stack == 0:
+                player.all_in = True
+                self.pending_responders.discard(player.actor)
+
+    def _apply_return(self, event: RuleEvent, target_before: int) -> EventRulesResult:
+        actor = str(event.actor or "")
+        player = self.players.get(actor)
+        contribution_before = None if player is None else player.street_contribution
+        if not actor or player is None:
+            return self._reject(
+                event, RuleReason.UNRESOLVED_ACTOR, status=RulesStatus.UNRESOLVED,
+                target_before=target_before, contribution_before=contribution_before, owed_before=None,
+            )
+        amount = _safe_int(event.amount)
+        if amount is None:
+            return self._reject(
+                event, RuleReason.UNRESOLVED_AMOUNT, status=RulesStatus.UNRESOLVED,
+                target_before=target_before, contribution_before=contribution_before, owed_before=None,
+            )
+        max_other = max(
+            (state.street_contribution for name, state in self.players.items() if name != actor),
+            default=0,
+        )
+        unmatched = max(0, player.street_contribution - max_other)
+        if unmatched <= 0:
+            return self._reject(
+                event, RuleReason.ILLEGAL_RETURN_WITHOUT_UNMATCHED,
+                target_before=target_before, contribution_before=contribution_before, owed_before=None,
+            )
+        if amount > unmatched:
+            return self._reject(
+                event, RuleReason.ILLEGAL_RETURN_EXCEEDS_UNMATCHED,
+                target_before=target_before, contribution_before=contribution_before, owed_before=None,
+                details={"unmatched": unmatched},
+            )
+        if amount < unmatched:
+            return self._reject(
+                event, RuleReason.ILLEGAL_RETURN_AMOUNT_MISMATCH,
+                target_before=target_before, contribution_before=contribution_before, owed_before=None,
+                details={"unmatched": unmatched},
+            )
+        player.street_contribution -= amount
+        player.total_contribution -= amount
+        if player.remaining_stack is not None:
+            player.remaining_stack += amount
+        self.current_target = max(state.street_contribution for state in self.players.values())
+        self.seen_event_ids.add(event.event_id)
+        return self._snapshot_result(
+            event, status=RulesStatus.LEGAL, reason=RuleReason.LEGAL_UNCALLED_RETURN,
+            target_before=target_before, contribution_before=contribution_before, owed_before=None,
+            details={"unmatched": unmatched},
+        )
+
+    def _apply_terminal(self, event: RuleEvent, target_before: int) -> EventRulesResult:
+        if event.action is RuleAction.SHOWDOWN:
+            if len(self.live_players) < 2:
+                return self._reject(
+                    event, RuleReason.ILLEGAL_SHOWDOWN_STATE,
+                    target_before=target_before, contribution_before=None, owed_before=None,
+                )
+            if self.current_street != "river" and not all(
+                state.all_in or state.folded for state in self.players.values()
+            ):
+                return self._reject(
+                    event, RuleReason.UNRESOLVED_SHOWDOWN_STATE, status=RulesStatus.UNRESOLVED,
+                    target_before=target_before, contribution_before=None, owed_before=None,
+                )
+            reason = RuleReason.LEGAL_SHOWDOWN_STATE
+        else:
+            reason = RuleReason.HAND_WON_BY_FOLDS if self.won_by_folds else RuleReason.LEGAL_SHOWDOWN_STATE
+        self.hand_closed = True
+        self.pending_responders.clear()
+        self.street_closed = True
+        self.seen_event_ids.add(event.event_id)
+        return self._snapshot_result(
+            event, status=RulesStatus.LEGAL, reason=reason,
+            target_before=target_before, contribution_before=None, owed_before=None,
+        )
+
+    def final_report(self) -> dict[str, Any]:
+        legal = sum(row.status is RulesStatus.LEGAL for row in self.results)
+        illegal = sum(row.status is RulesStatus.ILLEGAL for row in self.results)
+        unresolved = sum(row.status is RulesStatus.UNRESOLVED for row in self.results)
+        if illegal:
+            status = HandRulesStatus.CONTRADICTED
+        elif unresolved or self.state_uncertain:
+            status = HandRulesStatus.UNRESOLVED
+        else:
+            status = HandRulesStatus.VALID
+        return {
+            "schema_version": "shadow-nlhe-rules.v1",
+            "hand_epoch": self.config.epoch_id,
+            "hand_rules_status": status.value,
+            "count_legal_events": legal,
+            "count_illegal_events": illegal,
+            "count_unresolved_events": unresolved,
+            "violations": list(self.violations),
+            "first_violation": self.violations[0] if self.violations else None,
+            "events": [row.public() for row in self.results],
+            "final_shadow_state": {
+                "current_street": self.current_street,
+                "current_target": self.current_target,
+                "last_full_raise_increment": self.last_full_raise_increment,
+                "current_aggressor": self.current_aggressor,
+                "pending_responders": sorted(self.pending_responders),
+                "street_closed": self.street_closed,
+                "hand_closed": self.hand_closed,
+                "winner_without_showdown_proven": self.won_by_folds,
+                "players": {name: row.public() for name, row in sorted(self.players.items())},
+            },
+            "side_pot_readiness": "SIDE_POT_READY",
+        }
+
+
+__all__ = ["RulesConfig", "ShadowNLHERulesEngine"]

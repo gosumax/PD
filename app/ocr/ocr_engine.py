@@ -279,6 +279,18 @@ class OCREngine:
             "by_entity_mode": {name: summarize(values) for name, values in sorted(entity_mode.items())},
         }
 
+    def performance_profile_cursor(self) -> int:
+        """Return an opaque cursor for additive live diagnostics."""
+
+        return len(self._profile_rows) if self._profile_enabled else 0
+
+    def performance_rows_since(self, cursor: int) -> tuple[int, list[dict[str, Any]]]:
+        """Copy profile rows added after ``cursor`` without mutating OCR state."""
+
+        end = len(self._profile_rows) if self._profile_enabled else 0
+        start = max(0, min(int(cursor), end))
+        return end, [dict(row) for row in self._profile_rows[start:end]]
+
     @classmethod
     def reset_performance_stats(cls) -> None:
         cls._global_profile_rows.clear()

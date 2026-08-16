@@ -1,0 +1,27 @@
+﻿{
+    "source_root":  "C:\\Program Files (x86)\\Pokerdom.com",
+    "before_count":  4915,
+    "after_count":  4915,
+    "metadata_changed_count":  7,
+    "missing_count":  0,
+    "changed_paths":  [
+                          "C:\\Program Files (x86)\\Pokerdom.com\\history\\history.db",
+                          "C:\\Program Files (x86)\\Pokerdom.com\\history\\history.db-journal",
+                          "C:\\Program Files (x86)\\Pokerdom.com\\logs\\20260814_170155.13944\\13944.Socket.Lobby.log",
+                          "C:\\Program Files (x86)\\Pokerdom.com\\logs\\20260814_170155.13944\\13944.Socket.TournGame.f78-b9f3d4.f54-28cf50ea.(f54-2903647d).log",
+                          "C:\\Program Files (x86)\\Pokerdom.com\\logs\\20260814_170155.13944\\13944.Socket.TournGame.f78-bbb7f3.f54-28d22bb4.(f54-29030e4d).log",
+                          "C:\\Program Files (x86)\\Pokerdom.com\\logs\\20260814_170155.13944\\13944.Socket.TournGame.f78-bbb7f6.f54-28ec0429.(f54-29036d33).log",
+                          "C:\\Program Files (x86)\\Pokerdom.com\\logs\\20260814_170155.13944\\13944.Socket.TournGame.f78-bd87e1.f54-2922b396.(f54-2922c16d).log"
+                      ],
+    "missing_paths":  [
+
+                      ],
+    "files_modified":  0,
+    "files_deleted":  0,
+    "files_moved":  0,
+    "processes_started":  0,
+    "processes_stopped":  0,
+    "process_attachments":  0,
+    "registry_modifications":  0,
+    "note":  "Counts 0 reflect operations performed by this inventory task; before/after source size+mtime metadata comparison is included."
+}

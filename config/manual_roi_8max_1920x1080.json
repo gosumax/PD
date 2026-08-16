@@ -15,7 +15,14 @@
       "players_left",
       "paid_places",
       "stage_color_banner",
-      "pot_value"
+      "pot_value",
+      "hand_number",
+      "ante",
+      "board_flop",
+      "board_turn",
+      "board_river",
+      "showdown_status",
+      "showdown_info_bar"
     ]
   },
   "seats": {
@@ -31,6 +38,22 @@
         212,
         828,
         253
+      ],
+      "showdown_status": [646, 175, 832, 212],
+      "showdown_info_bar": [566, 212, 833, 265],
+      "action_label": null,
+      "bet_amount_bb": null,
+      "shown_cards": [
+        632,
+        98,
+        760,
+        172
+      ],
+      "action_bet": [
+        647,
+        281,
+        832,
+        326
       ]
     },
     "seat2": {
@@ -45,6 +68,22 @@
         288,
         1171,
         320
+      ],
+      "showdown_status": [979, 245, 1172, 287],
+      "showdown_info_bar": [900, 288, 1176, 332],
+      "action_label": null,
+      "bet_amount_bb": null,
+      "shown_cards": [
+        964,
+        161,
+        1100,
+        241
+      ],
+      "action_bet": [
+        910,
+        348,
+        1104,
+        395
       ]
     },
     "seat3": {
@@ -59,6 +98,22 @@
         497,
         1385,
         528
+      ],
+      "showdown_status": [1200, 455, 1386, 494],
+      "showdown_info_bar": [1120, 497, 1390, 540],
+      "action_label": null,
+      "bet_amount_bb": null,
+      "shown_cards": [
+        1182,
+        370,
+        1337,
+        451
+      ],
+      "action_bet": [
+        953,
+        448,
+        1109,
+        523
       ]
     },
     "seat4": {
@@ -73,6 +128,22 @@
         719,
         1169,
         755
+      ],
+      "showdown_status": [982, 679, 1170, 718],
+      "showdown_info_bar": [903, 719, 1174, 767],
+      "action_label": null,
+      "bet_amount_bb": null,
+      "shown_cards": [
+        972,
+        601,
+        1104,
+        676
+      ],
+      "action_bet": [
+        967,
+        540,
+        1114,
+        595
       ]
     },
     "seat5": {
@@ -87,6 +158,22 @@
         782,
         833,
         817
+      ],
+      "showdown_status": [641, 743, 832, 782],
+      "showdown_info_bar": [562, 782, 838, 829],
+      "action_label": null,
+      "bet_amount_bb": null,
+      "shown_cards": [
+        625,
+        667,
+        763,
+        738
+      ],
+      "action_bet": [
+        650,
+        610,
+        810,
+        659
       ]
     },
     "seat6": {
@@ -101,13 +188,29 @@
         719,
         490,
         754
+      ],
+      "showdown_status": [300, 679, 492, 718],
+      "showdown_info_bar": [220, 719, 495, 766],
+      "action_label": null,
+      "bet_amount_bb": null,
+      "shown_cards": [
+        302,
+        598,
+        440,
+        674
+      ],
+      "action_bet": [
+        254,
+        550,
+        380,
+        592
       ]
     },
     "seat7": {
       "nick": [
-        85,
+        86,
         455,
-        277,
+        274,
         492
       ],
       "stack": [
@@ -115,6 +218,22 @@
         493,
         274,
         530
+      ],
+      "showdown_status": [86, 455, 274, 492],
+      "showdown_info_bar": [5, 493, 279, 542],
+      "action_label": null,
+      "bet_amount_bb": null,
+      "shown_cards": [
+        76,
+        378,
+        206,
+        450
+      ],
+      "action_bet": [
+        281,
+        458,
+        430,
+        527
       ]
     },
     "seat8": {
@@ -129,13 +248,29 @@
         286,
         486,
         324
+      ],
+      "showdown_status": [301, 246, 487, 284],
+      "showdown_info_bar": [221, 286, 491, 336],
+      "action_label": null,
+      "bet_amount_bb": null,
+      "shown_cards": [
+        293,
+        161,
+        420,
+        244
+      ],
+      "action_bet": [
+        366,
+        336,
+        515,
+        395
       ]
     }
   },
   "chat": {
     "chat_log": [
       1410,
-      98,
+      233,
       1888,
       948
     ]
@@ -148,22 +283,52 @@
       92
     ],
     "paid_places": [
-      730,
-      55,
-      776,
-      94
+      711,
+      54,
+      757,
+      93
     ],
     "stage_color_banner": [
-      906,
-      60,
-      935,
-      91
+      882,
+      59,
+      911,
+      90
     ],
     "pot_value": [
-      688,
-      314,
-      845,
-      355
+      693,
+      321,
+      869,
+      362
+    ],
+    "hand_number": [
+      1361,
+      104,
+      1396,
+      232
+    ],
+    "ante": [
+      629,
+      564,
+      770,
+      593
+    ],
+    "board_flop": [
+      444,
+      400,
+      746,
+      542
+    ],
+    "board_turn": [
+      751,
+      401,
+      846,
+      539
+    ],
+    "board_river": [
+      848,
+      403,
+      942,
+      541
     ]
   }
 }

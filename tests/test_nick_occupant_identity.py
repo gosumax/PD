@@ -109,6 +109,81 @@ def test_same_occupant_spelling_noise_is_not_a_transition() -> None:
     assert stats["nick_transition_false_negatives"] == 0
 
 
+def test_single_garbage_observation_cannot_replace_stable_identity() -> None:
+    cache = StateAwareParserCache(mode="shadow")
+    _trust_alice(cache)
+
+    _step(cache, 3, _crop("NoiseNick"), nick="NoiseNick")
+
+    assert cache.trusted_nick_for_seat(1) == "Alice"
+    identity = cache.stats()["nick_identity_validator"]["seats"]["1"]
+    assert identity["pending_nick"] == "NoiseNick"
+    assert identity["pending_hits"] == 1
+    assert identity["raw_variants"]["NoiseNick"]["count"] == 1
+
+
+def test_production_seat_cache_never_promotes_unresolved_raw_candidate() -> None:
+    cache = StateAwareParserCache(mode="gated")
+    cache.nick_identity_production_enabled = True
+
+    cache.remember_seat(
+        seat_no=1,
+        nick="TransientNoise",
+        nick_confidence=.9,
+        stack_value=1000,
+        stack_zone_name="stack_chips",
+        seat_active=True,
+    )
+
+    assert 1 not in cache.session.seat_nicks
+    assert cache.trusted_nick_for_seat(1) is None
+
+
+def test_compatible_variants_accumulate_under_one_resolved_identity() -> None:
+    cache = StateAwareParserCache(mode="shadow")
+    _trust_alice(cache)
+
+    _step(cache, 3, _crop("A1ice"), nick="A1ice")
+    _step(cache, 4, _crop("Alice"), nick="Alice")
+
+    assert cache.trusted_nick_for_seat(1) == "Alice"
+    variants = cache.stats()["nick_identity_validator"]["seats"]["1"]["raw_variants"]
+    assert variants["Alice"]["count"] == 3
+    assert variants["A1ice"]["count"] == 1
+
+
+def test_similar_nickname_on_another_seat_has_independent_identity() -> None:
+    cache = StateAwareParserCache(mode="shadow")
+    roi = ROIChangeDecision(ROIChangeState.CHANGED, reason="targeted_test")
+    for frame, nick in ((1, "PlayerOne"), (2, "PlayerOne")):
+        cache.begin_frame(frame)
+        decision = cache.evaluate_nick_identity(
+            seat_no=1, roi_decision=roi, crop_present=True,
+            temporarily_occluded=False, production_new_hand=False,
+        )
+        cache.observe_nick_identity(
+            seat_no=1, decision=decision, roi_decision=roi,
+            baseline_nick=nick, confidence=.9, ocr_calls=1,
+            seat_active=True, has_stack=True, temporarily_occluded=False,
+            seat_disappeared=False, production_new_hand=False,
+        )
+    for frame, nick in ((3, "PlayerOnes"), (4, "PlayerOnes")):
+        cache.begin_frame(frame)
+        decision = cache.evaluate_nick_identity(
+            seat_no=2, roi_decision=roi, crop_present=True,
+            temporarily_occluded=False, production_new_hand=False,
+        )
+        cache.observe_nick_identity(
+            seat_no=2, decision=decision, roi_decision=roi,
+            baseline_nick=nick, confidence=.9, ocr_calls=1,
+            seat_active=True, has_stack=True, temporarily_occluded=False,
+            seat_disappeared=False, production_new_hand=False,
+        )
+
+    assert cache.trusted_nick_for_seat(1) == "PlayerOne"
+    assert cache.trusted_nick_for_seat(2) == "PlayerOnes"
+
+
 def test_temporary_action_overlay_preserves_trusted_identity() -> None:
     cache = StateAwareParserCache(mode="shadow")
     _trust_alice(cache)

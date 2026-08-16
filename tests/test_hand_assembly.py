@@ -698,6 +698,110 @@ def test_river_marker_after_hand_close_is_flagged() -> None:
     assert "tail_or_replay_marker_after_hand_close" in forensic_codes
 
 
+def test_preflop_only_hand_then_next_hand_flop_attaches_to_next_hand() -> None:
+    assembler = HandAssembler()
+    events = [
+        _event(1, "hand_start", hand_id="chronology_preflop"),
+        _event(2, "posts_small_blind", actor="A", amount=50),
+        _event(3, "posts_big_blind", actor="B", amount=100),
+        _event(4, "hand_start", hand_id="chronology_flop"),
+        _event(5, "posts_small_blind", actor="A", amount=50),
+        _event(6, "posts_big_blind", actor="B", amount=100),
+        _event(7, "street_flop", street="flop"),
+    ]
+
+    hands = assembler.assemble(
+        events,
+        seat_map={1: "A", 2: "B"},
+        starting_stacks={"A": 1000, "B": 1000},
+    )["hands"]
+
+    assert hands[0].get("flop_marker") is None
+    assert str((hands[1].get("flop_marker") or {}).get("event_type") or "") == "street_flop"
+
+
+def test_preflop_all_in_shows_then_full_board_runout_is_valid() -> None:
+    assembler = HandAssembler()
+    events = [
+        _event(1, "hand_start", hand_id="chronology_all_in_runout"),
+        _event(2, "posts_small_blind", actor="A", amount=50),
+        _event(3, "posts_big_blind", actor="B", amount=100),
+        _event(4, "is_all_in", actor="C", amount=1000),
+        _event(5, "is_all_in", actor="A", amount=1000),
+        _event(6, "is_all_in", actor="B", amount=1000),
+        _event(7, "shows_hand", actor="A", street="showdown"),
+        _event(8, "shows_hand", actor="B", street="showdown"),
+        _event(9, "shows_hand", actor="C", street="showdown"),
+        _event(10, "street_flop", street="flop"),
+        _event(11, "street_turn", street="turn"),
+        _event(12, "street_river", street="river"),
+        _event(13, "collected_main_pot", actor="C", amount=3000, street="showdown"),
+    ]
+
+    hand = assembler.assemble(
+        events,
+        seat_map={1: "A", 2: "B", 3: "C"},
+        starting_stacks={"A": 1000, "B": 1000, "C": 1000},
+    )["hands"][0]
+
+    transitions = [
+        str(row.get("to") or "")
+        for row in list(hand["lifecycle"]["street_transitions"])
+        if str(row.get("to") or "") in {"flop", "turn", "river"}
+    ]
+    assert transitions == ["flop", "turn", "river"]
+    assert list(hand.get("flop_events") or []) == []
+    assert list(hand.get("turn_events") or []) == []
+    assert list(hand.get("river_events") or []) == []
+    assert list(hand.get("street_marker_replays") or []) == []
+
+
+def test_previous_river_then_next_hand_flop_resets_hand_scoped_street() -> None:
+    assembler = HandAssembler()
+    events = [
+        _event(1, "hand_start", hand_id="chronology_river"),
+        _event(2, "posts_small_blind", actor="A", amount=50),
+        _event(3, "posts_big_blind", actor="B", amount=100),
+        _event(4, "street_flop", street="flop"),
+        _event(5, "street_turn", street="turn"),
+        _event(6, "street_river", street="river"),
+        _event(7, "hand_start", hand_id="chronology_next_flop"),
+        _event(8, "posts_small_blind", actor="A", amount=50),
+        _event(9, "posts_big_blind", actor="B", amount=100),
+        _event(10, "street_flop", street="flop"),
+    ]
+
+    hands = assembler.assemble(
+        events,
+        seat_map={1: "A", 2: "B"},
+        starting_stacks={"A": 1000, "B": 1000},
+    )["hands"]
+
+    assert str(hands[0]["lifecycle"].get("current_street") or "") == "river"
+    assert str(hands[1]["lifecycle"].get("current_street") or "") == "flop"
+
+
+def test_flop_only_hand_has_no_synthetic_turn_or_violation() -> None:
+    assembler = HandAssembler()
+    events = [
+        _event(1, "hand_start", hand_id="chronology_flop_only"),
+        _event(2, "posts_small_blind", actor="A", amount=50),
+        _event(3, "posts_big_blind", actor="B", amount=100),
+        _event(4, "street_flop", street="flop"),
+        _event(5, "checks", actor="A", street="flop"),
+    ]
+
+    hand = assembler.assemble(
+        events,
+        seat_map={1: "A", 2: "B"},
+        starting_stacks={"A": 1000, "B": 1000},
+    )["hands"][0]
+
+    assert hand.get("turn_marker") is None
+    assert str(hand["lifecycle"].get("current_street") or "") == "flop"
+    assert list(hand.get("street_marker_replays") or []) == []
+
+
 def test_early_showdown_carryover_is_suppressed_before_betting_progress() -> None:
     assembler = HandAssembler()
     carryover_show = _event(4, "shows_hand", actor="Z", street="showdown")
@@ -792,6 +896,174 @@ def test_stack_state_is_carried_across_hand_boundary() -> None:
     assert hands[0]["stack_state"]["current_stacks"]["B"] == 1050
     assert hands[1]["starting_stacks"]["A"] == 950
     assert hands[1]["starting_stacks"]["B"] == 1050
+
+
+def test_occupied_seats_do_not_synthesize_unobserved_antes() -> None:
+    players = [
+        "damir6635",
+        "veteran51",
+        "igOSUMaxme",
+        "ibra05ru",
+        "linkinil",
+        "bsstxt",
+        "zwing79",
+        "easybro",
+    ]
+    observed_actors = players[:5]
+    events = [
+        _event(index, "posts_ante", actor=actor, amount=300)
+        for index, actor in enumerate(observed_actors, 1)
+    ]
+    events.extend(
+        [
+            _event(6, "posts_small_blind", actor="ibra05ru", amount=1_250),
+            _event(7, "posts_big_blind", actor="linkinil", amount=2_500),
+        ]
+    )
+
+    hand = HandAssembler().assemble(
+        events,
+        seat_map={index: actor for index, actor in enumerate(players, 1)},
+        starting_stacks={actor: 100_000 for actor in players},
+    )["hands"][0]
+
+    antes = [
+        event
+        for event in hand["forced_bets"]
+        if event.get("event_type") == "posts_ante"
+    ]
+    assert [event["actor"] for event in antes] == observed_actors
+    assert len(antes) == 5
+    assert not any(bool(event.get("inferred")) for event in antes)
+
+
+def test_all_eight_observed_h2_antes_assemble_exactly_once() -> None:
+    players = [
+        "damir6635",
+        "veteran51",
+        "igOSUMaxme",
+        "ibra05ru",
+        "linkinil",
+        "bsstxt",
+        "zwing79",
+        "easybro",
+    ]
+    events = [
+        _event(index, "posts_ante", actor=actor, amount=300)
+        for index, actor in enumerate(players, 1)
+    ]
+    events.extend(
+        [
+            _event(9, "posts_small_blind", actor="ibra05ru", amount=1_250),
+            _event(10, "posts_big_blind", actor="linkinil", amount=2_500),
+        ]
+    )
+
+    hand = HandAssembler().assemble(
+        events,
+        seat_map={index: actor for index, actor in enumerate(players, 1)},
+        starting_stacks={actor: 100_000 for actor in players},
+    )["hands"][0]
+
+    assert [event["event_type"] for event in hand["forced_bets"]] == [
+        *(["posts_ante"] * 8),
+        "posts_small_blind",
+        "posts_big_blind",
+    ]
+    assert sum(int(event.get("amount") or 0) for event in hand["forced_bets"]) == 6_150
+
+
+def test_authoritative_h3_boundary_showdown_tail_does_not_suppress_opening() -> None:
+    players = [
+        "damir6635",
+        "veteran51",
+        "igOSUMaxme",
+        "ibra05ru",
+        "linkinil",
+        "bsstxt",
+        "zwing79",
+        "easybro",
+    ]
+    events = [_event(1, "shows", actor="igOSUMaxme", street="showdown")]
+    events.extend(
+        _event(index, "posts_ante", actor=actor, amount=300)
+        for index, actor in enumerate(players, 2)
+    )
+    events.extend(
+        [
+            _event(10, "posts_small_blind", actor="linkinil", amount=1_250),
+            _event(11, "posts_big_blind", actor="bsstxt", amount=2_500),
+            _event(12, "raises_to", actor="easybro", amount=7_500),
+        ]
+    )
+    for row in events:
+        row.update(
+            {
+                "_source_frame_index": 1560 if row["line_index"] <= 11 else 1880,
+                "authoritative_epoch_id": "h3",
+                "authoritative_epoch_start_frame": 1560,
+                "authoritative_epoch_end_frame": 2720,
+                "authoritative_epoch_partial": False,
+            }
+        )
+
+    hand = HandAssembler().assemble(
+        events,
+        seat_map={index: actor for index, actor in enumerate(players, 1)},
+        starting_stacks={actor: 200_000 for actor in players},
+    )["hands"][0]
+
+    assert hand["authoritative_epoch_id"] == "h3"
+    assert hand["showdown_events"] == []
+    assert [row["actor"] for row in hand["forced_bets"][:8]] == players
+    assert [row["event_type"] for row in hand["forced_bets"]] == [
+        *("posts_ante" for _ in players),
+        "posts_small_blind",
+        "posts_big_blind",
+    ]
+    assert sum(int(row.get("amount") or 0) for row in hand["forced_bets"]) == 6_150
+    assert not any(bool(row.get("inferred")) for row in hand["forced_bets"])
+    assert [
+        (row["actor"], row["amount"])
+        for row in hand["preflop_events"]
+        if not bool(row.get("inferred"))
+    ] == [
+        ("easybro", 7_500)
+    ]
+
+
+def test_ante_is_not_part_of_raise_to_commitment_or_next_hand_carry() -> None:
+    events = [
+        _event(1, "hand_start", hand_id="h1"),
+        _event(2, "posts_ante", actor="bsstxt", amount=300),
+        _event(3, "posts_big_blind", actor="other", amount=2_500),
+        _event(4, "raises_to", actor="bsstxt", amount=7_500),
+        _event(5, "folds", actor="other"),
+        _event(6, "uncalled_bet_returned", actor="bsstxt", amount=5_000),
+        _event(7, "collected_main_pot", actor="bsstxt", amount=8_650, street="showdown"),
+        _event(8, "hand_start", hand_id="h2"),
+    ]
+
+    hands = HandAssembler().assemble(
+        events,
+        seat_map={1: "bsstxt", 2: "other"},
+        starting_stacks={"bsstxt": 70_034, "other": 100_000},
+    )["hands"]
+
+    assert hands[0]["stack_state"]["current_stacks"]["bsstxt"] == 75_884
+    assert hands[1]["starting_stacks"]["bsstxt"] == 75_884
+
+
+def test_qosumax_result_actor_resolves_to_decorated_frozen_nickname() -> None:
+    payout = _event(2, "collected_main_pot", amount=39_166, street="showdown")
+    payout["nick_raw"] = "qosumax"
+    hand = HandAssembler().assemble(
+        [_event(1, "posts_big_blind", actor="linkinil", amount=2_500), payout],
+        seat_map={5: "igOSUMaxme", 7: "linkinil"},
+        starting_stacks={"igOSUMaxme": 100_000, "linkinil": 100_000},
+    )["hands"][0]
+
+    assert hand["winner_events"][0]["actor"] == "igOSUMaxme"
 
 
 def test_noise_classified_line_cannot_open_implicit_hand() -> None:

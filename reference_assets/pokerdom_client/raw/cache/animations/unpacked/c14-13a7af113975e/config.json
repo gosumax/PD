@@ -1,0 +1,27 @@
+{
+  "atlas": "main",
+  "skeletons": [
+    {
+      "name": "main",
+      "scale": 0.42
+    },
+    {
+      "name": "desktop",
+      "platform": "desktop",
+      "trackBones": [
+        { "bone": "controlsArea", "target": "controlsArea" },
+        { "bone": "seatsArea", "target": "seatsArea" },
+        { "bone": "tableArea", "target": "tableArea" }
+      ]
+    },
+    {
+      "name": "mobile",
+      "platform": "mobile",
+      "trackBones": [
+        { "bone": "controlsArea", "target": "controlsArea" },
+        { "bone": "seatsArea", "target": "seatsArea" },
+        { "bone": "tableArea", "target": "tableArea" }
+      ]
+    }
+  ]
+}

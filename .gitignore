@@ -20,3 +20,4 @@ samples/frames/
 *.mp4 
 *.png 
 *.jpg
+.env.local

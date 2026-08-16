@@ -11,9 +11,11 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
+import statistics
 from typing import Any, Iterable, Mapping, Sequence
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -30,7 +32,7 @@ from scripts import run_parallel_chunk_live_eval as chunk_eval
 
 
 DEFAULT_END_SEC = 6 * 60 + 32
-DEFAULT_STEP_SEC = 0.5
+DEFAULT_STEP_SEC = 2.0
 DEFAULT_TOLERANCE_SEC = 1.0
 DEFAULT_SOURCE_KEY = "pokerdom:hand-epoch-smoke:smoke-01"
 DEFAULT_LAYOUT_PROFILE = "pokerdom-8max-1920x1080:manual-roi-v1"
@@ -40,6 +42,166 @@ NON_SEMANTIC_RESULT_KEYS = frozenset({"parsed_at", "parse_duration_ms", "runtime
 def _json_dump(path: Path, payload: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _atomic_json_dump(path: Path, payload: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    temporary.replace(path)
+
+
+class LivePerformanceCheckpoint:
+    """Lightweight additive progress/profile writer for long smoke runs."""
+
+    def __init__(self, directory: Path, *, fps: float, total_samples: int, range_start: float, range_duration: float, flush_frames: int) -> None:
+        self.directory = directory
+        self.fps = float(fps)
+        self.total_samples = int(total_samples)
+        self.range_start = float(range_start)
+        self.range_duration = float(range_duration)
+        self.flush_frames = max(1, int(flush_frames))
+        self.started = time.perf_counter()
+        self.last_flush = self.started
+        self.samples: list[dict[str, Any]] = []
+        self.decode_samples: list[dict[str, Any]] = []
+        self.ocr_rows: list[dict[str, Any]] = []
+        self.frame_observations: list[dict[str, Any]] = []
+        self.finalize: dict[str, Any] = {}
+
+    @staticmethod
+    def _category(entity: Any) -> str:
+        text = str(entity or "unknown").lower()
+        if "nick" in text or "name" in text:
+            return "nick"
+        if "stack" in text:
+            return "stack"
+        if "chat" in text or "action" in text or "message" in text:
+            return "chat_action"
+        return "other"
+
+    def __call__(self, update: Mapping[str, Any]) -> None:
+        now = time.perf_counter()
+        if update.get("stage") == "decode":
+            self.decode_samples.append({
+                "sample_ordinal": int(update.get("sample_ordinal") or 0),
+                "source_frame_index": int(update.get("source_frame_index") or 0),
+                "source_timestamp_sec": round(float(update.get("source_timestamp_sec") or 0.0), 6),
+                "wall_elapsed_sec": round(now - self.started, 6),
+            })
+        elif update.get("stage") == "frame":
+            rows = [dict(row) for row in update.get("ocr_rows") or []]
+            self.ocr_rows.extend(rows)
+            frame_result = update.get("frame_result")
+            if isinstance(frame_result, Mapping):
+                self.frame_observations.append({
+                    "sample_ordinal": int(update.get("sample_ordinal") or 0),
+                    "source_frame_index": int(update.get("source_frame_index") or 0),
+                    "source_timestamp_sec": round(int(update.get("source_frame_index") or 0) / self.fps, 6),
+                    "frame_result": dict(frame_result),
+                })
+            counts = Counter(self._category(row.get("entity")) for row in rows)
+            times_ms: Counter[str] = Counter()
+            for row in rows:
+                times_ms[self._category(row.get("entity"))] += float(row.get("elapsed_ms") or 0.0)
+            self.samples.append({
+                "sample_ordinal": int(update.get("sample_ordinal") or 0),
+                "source_frame_index": int(update.get("source_frame_index") or 0),
+                "source_timestamp_sec": round(int(update.get("source_frame_index") or 0) / self.fps, 6),
+                "processing_sec": round(float(update.get("elapsed_sec") or 0.0), 6),
+                "ocr_calls": len(rows),
+                "ocr_calls_by_category": dict(counts),
+                "ocr_ms_by_category": {key: round(value, 3) for key, value in times_ms.items()},
+                "events_extracted_so_far": int(update.get("events_extracted") or 0),
+            })
+        else:
+            self.finalize = dict(update)
+            self.ocr_rows.extend(dict(row) for row in update.get("ocr_rows") or [])
+        should_flush = (
+            update.get("stage") == "finalize"
+            or (update.get("stage") == "frame" and len(self.samples) % self.flush_frames == 0)
+            or (update.get("stage") == "decode" and len(self.decode_samples) % self.flush_frames == 0)
+            or now - self.last_flush >= 30.0
+        )
+        if should_flush:
+            self.flush(now)
+
+    def _ocr_summary(self) -> dict[str, Any]:
+        categories: dict[str, dict[str, Any]] = {}
+        for row in self.ocr_rows:
+            category = self._category(row.get("entity"))
+            slot = categories.setdefault(category, {"calls": 0, "logical_ms": 0.0, "backend_calls": 0, "backend_ms": 0.0, "cache_hits": 0, "fallback_calls": 0})
+            slot["calls"] += 1
+            slot["logical_ms"] += float(row.get("elapsed_ms") or 0.0)
+            slot["backend_calls"] += int(row.get("backend_calls") or 0)
+            slot["backend_ms"] += float(row.get("backend_ms") or 0.0)
+            slot["cache_hits"] += int(bool(row.get("cache_hit")))
+            slot["fallback_calls"] += int(row.get("fallback_calls") or 0)
+        for slot in categories.values():
+            slot["logical_ms"] = round(slot["logical_ms"], 3)
+            slot["backend_ms"] = round(slot["backend_ms"], 3)
+        return categories
+
+    def flush(self, now: float | None = None) -> None:
+        now = now if now is not None else time.perf_counter()
+        elapsed = now - self.started
+        latest = self.samples[-1] if self.samples else (self.decode_samples[-1] if self.decode_samples else {})
+        source_elapsed = max(0.0, float(latest.get("source_timestamp_sec") or 0.0) - self.range_start)
+        progress = {
+            "status": "complete" if self.finalize else "running",
+            "stage": "finalize" if self.finalize else ("frame_parse" if self.samples else "video_decode_extract"),
+            "wall_elapsed_sec": round(elapsed, 6),
+            "latest_source_frame_index": latest.get("source_frame_index"),
+            "latest_source_timestamp_sec": latest.get("source_timestamp_sec"),
+            "samples_processed": len(self.samples),
+            "samples_decoded": len(self.decode_samples),
+            "samples_expected": self.total_samples,
+            "samples_percent": round(100.0 * len(self.samples) / self.total_samples, 3) if self.total_samples else 0.0,
+            "overall_rtf": round(elapsed / source_elapsed, 6) if source_elapsed > 0 else None,
+            "events_reconstructed": latest.get("events_extracted_so_far", 0),
+            "completed_hands": self.finalize.get("completed_hands", 0),
+            "open_hands": None,
+            "timing_counters": {"frame_parser_sec": round(sum(float(row["processing_sec"]) for row in self.samples), 6), **self.finalize},
+            "ocr_counters": self._ocr_summary(),
+        }
+        durations = [float(row["processing_sec"]) for row in self.samples]
+        ordered = sorted(durations)
+        p95 = ordered[max(0, min(len(ordered) - 1, int(round((len(ordered) - 1) * 0.95))))] if ordered else 0.0
+        sample_buckets = []
+        for offset in range(0, len(self.samples), 60):
+            rows = self.samples[offset : offset + 60]
+            bucket_durations = [float(row["processing_sec"]) for row in rows]
+            sample_buckets.append({
+                "first_sample": int(rows[0]["sample_ordinal"]),
+                "last_sample": int(rows[-1]["sample_ordinal"]),
+                "start_source_sec": float(rows[0]["source_timestamp_sec"]),
+                "end_source_sec": float(rows[-1]["source_timestamp_sec"]),
+                "samples": len(rows),
+                "total_sec": round(sum(bucket_durations), 6),
+                "average_sec": round(statistics.fmean(bucket_durations), 6),
+                "ocr_calls": sum(int(row["ocr_calls"]) for row in rows),
+            })
+        profile = {
+            "wall_elapsed_sec": round(elapsed, 6),
+            "samples_processed": len(self.samples),
+            "samples_decoded": len(self.decode_samples),
+            "frame_parser_sec": progress["timing_counters"]["frame_parser_sec"],
+            "sample_time_sec": {
+                "average": round(statistics.fmean(durations), 6) if durations else 0.0,
+                "median": round(statistics.median(durations), 6) if durations else 0.0,
+                "p95": round(p95, 6),
+                "maximum": round(max(durations), 6) if durations else 0.0,
+            },
+            "sample_buckets": sample_buckets,
+            "samples": self.samples,
+            "finalize": self.finalize,
+        }
+        _atomic_json_dump(self.directory / "progress.json", progress)
+        _atomic_json_dump(self.directory / "performance_profile.json", profile)
+        _atomic_json_dump(self.directory / "ocr_counters.json", progress["ocr_counters"])
+        _atomic_json_dump(self.directory / "slow_samples.json", sorted(self.samples, key=lambda row: float(row["processing_sec"]), reverse=True)[:10])
+        _atomic_json_dump(self.directory / "frame_observations.json", self.frame_observations)
+        self.last_flush = now
 
 
 def semantic_result_projection(value: Any) -> Any:
@@ -90,6 +252,85 @@ def cv_compatible_video_path(path: Path):
         yield alias_path
     finally:
         shutil.rmtree(alias_dir, ignore_errors=True)
+
+
+def bounded_video_probe(path: Path, *, timeout_sec: float) -> dict[str, Any]:
+    """Probe OpenCV in a child process so a broken backend cannot hang the run."""
+
+    probe_code = """
+import json
+import sys
+import cv2
+
+path = sys.argv[1]
+cap = cv2.VideoCapture(path)
+if not cap.isOpened():
+    raise RuntimeError(f"Cannot open video: {path}")
+fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
+total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+cap.release()
+if fps <= 0.0:
+    fps = 25.0
+print(json.dumps({
+    "video_path": path,
+    "fps": fps,
+    "total_frames": total_frames,
+    "duration_sec": total_frames / fps if total_frames > 0 else 0.0,
+    "width": width,
+    "height": height,
+}))
+"""
+    try:
+        completed = subprocess.run(
+            [sys.executable, "-c", probe_code, str(path)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=float(timeout_sec),
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(
+            f"OpenCV video probe timed out after {timeout_sec:g}s: {path}"
+        ) from exc
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout or "unknown OpenCV error").strip()
+        raise RuntimeError(f"OpenCV video probe failed for {path}: {detail}")
+    try:
+        return dict(json.loads(completed.stdout))
+    except (TypeError, ValueError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"OpenCV video probe returned invalid output for {path}") from exc
+
+
+@contextmanager
+def select_video_decoder_path(
+    path: Path, *, mode: str = "auto", timeout_sec: float = 10.0
+):
+    """Select direct path first, retaining the ASCII alias only when required."""
+
+    direct_error: Exception | None = None
+    if mode != "compatible-alias":
+        try:
+            probe = bounded_video_probe(path, timeout_sec=timeout_sec)
+            yield path, "direct", probe
+            return
+        except Exception as exc:
+            direct_error = exc
+            if mode == "direct":
+                raise
+    try:
+        with cv_compatible_video_path(path) as alias_path:
+            probe = bounded_video_probe(alias_path, timeout_sec=timeout_sec)
+            yield alias_path, "compatible-alias", probe
+    except Exception as alias_error:
+        if direct_error is None:
+            raise
+        raise RuntimeError(
+            "OpenCV could not probe the original video path or its compatible "
+            f"ASCII alias. Direct error: {direct_error}; alias error: {alias_error}"
+        ) from alias_error
 
 
 def _parse_timestamp(value: Any) -> float:
@@ -267,6 +508,15 @@ def compact_shadow_payload(
         "membership_relationship_counts": dict(
             Counter(str(row.get("relationship")) for row in memberships)
         ),
+        "blind_signature_counters": dict(shadow.get("blind_signature_counters") or {}),
+        "blind_signature_log": list(shadow.get("blind_signature_log") or []),
+        "current_hand_number": shadow.get("current_hand_number"),
+        "hand_number_control_occurrences": int(
+            shadow.get("hand_number_control_occurrences") or 0
+        ),
+        "hand_number_transitions": list(shadow.get("hand_number_transitions") or []),
+        "hand_number_timeline": list(shadow.get("hand_number_timeline") or []),
+        "hand_start_snapshot": dict(shadow.get("hand_start_snapshot") or {}),
         "boundary_occurrence_diagnostics": boundary_diagnostics,
         "pending_occurrence_refs": list(shadow.get("pending_occurrence_refs") or []),
     }
@@ -436,6 +686,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Optional ASCII directory for temporary extracted frames (system temp by default).",
     )
     parser.add_argument("--keep-keyframes", action="store_true")
+    parser.add_argument("--profile-dir", default="", help="Write live progress and performance checkpoints here.")
+    parser.add_argument("--progress-every-frames", type=int, default=20)
+    parser.add_argument(
+        "--video-path-mode",
+        choices=["auto", "compatible-alias", "direct"],
+        default="auto",
+        help="Path selection: auto probes direct first and falls back to an ASCII alias.",
+    )
+    parser.add_argument("--video-probe-timeout-sec", type=float, default=10.0)
     return parser
 
 
@@ -444,10 +703,35 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     video_path = Path(args.video).resolve()
     if not video_path.is_file():
         raise FileNotFoundError(f"video not found: {video_path}")
-    with cv_compatible_video_path(video_path) as decoder_video_path:
-        probe = chunk_eval.probe_video(decoder_video_path)
+    startup_progress_path = None
+    if args.profile_dir:
+        startup_progress_path = Path(args.profile_dir).resolve() / "progress.json"
+        _atomic_json_dump(startup_progress_path, {
+            "status": "running",
+            "stage": "video_probe",
+            "wall_elapsed_sec": round(time.perf_counter() - started, 6),
+            "samples_processed": 0,
+            "samples_decoded": 0,
+        })
+    probe_started = time.perf_counter()
+    decoder_selection = select_video_decoder_path(
+        video_path,
+        mode=args.video_path_mode,
+        timeout_sec=args.video_probe_timeout_sec,
+    )
+    decoder_video_path, selected_video_path_mode, probe = decoder_selection.__enter__()
+    probe_elapsed = time.perf_counter() - probe_started
+    if startup_progress_path is not None:
+        _atomic_json_dump(startup_progress_path, {
+            "status": "running",
+            "stage": "source_identity_and_runtime_setup",
+            "wall_elapsed_sec": round(time.perf_counter() - started, 6),
+            "samples_processed": 0,
+            "samples_decoded": 0,
+        })
     probe["video_path"] = str(video_path)
     probe["decoder_ascii_alias_required"] = not str(video_path).isascii()
+    probe["video_path_mode"] = selected_video_path_mode
     fps = float(probe["fps"])
     total_frames = int(probe["total_frames"])
     if not (0.0 <= args.start_sec < args.end_sec <= float(probe["duration_sec"]) + 1e-6):
@@ -495,18 +779,42 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         )
     )
     try:
-        extraction_started = time.perf_counter()
-        with cv_compatible_video_path(video_path) as decoder_video_path:
-            ingest = chunk_eval.extract_keyframes_for_chunk(
-                video_path=decoder_video_path,
-                out_dir=temp_dir,
+        expected_samples = max(0, (int(round(float(args.end_sec) * fps)) - int(round(float(args.start_sec) * fps)) + max(1, int(round(float(args.step_sec) * fps))) - 1) // max(1, int(round(float(args.step_sec) * fps))))
+        checkpoint = None
+        if args.profile_dir:
+            checkpoint = LivePerformanceCheckpoint(
+                Path(args.profile_dir).resolve(),
                 fps=fps,
-                total_frames=total_frames,
-                start_sec=float(args.start_sec),
-                end_sec=float(args.end_sec),
-                step_sec=float(args.step_sec),
-                anchor_start_sec=float(args.start_sec),
+                total_samples=expected_samples,
+                range_start=float(args.start_sec),
+                range_duration=float(args.end_sec - args.start_sec),
+                flush_frames=int(args.progress_every_frames),
             )
+            _atomic_json_dump(Path(args.profile_dir).resolve() / "run_metadata.json", {
+                "video": str(video_path),
+                "range_sec": [float(args.start_sec), float(args.end_sec)],
+                "fps": fps,
+                "source_frames": total_frames,
+                "expected_sample_frames": expected_samples,
+                "step_sec": float(args.step_sec),
+                "state_aware_mode": str(args.state_aware_mode),
+                "manual_roi_path": manual_roi_path,
+                "manual_seat_roi_path": manual_seat_roi_path,
+                "video_path_mode": selected_video_path_mode,
+            })
+            checkpoint.flush()
+        extraction_started = time.perf_counter()
+        ingest = chunk_eval.extract_keyframes_for_chunk(
+            video_path=decoder_video_path,
+            out_dir=temp_dir,
+            fps=fps,
+            total_frames=total_frames,
+            start_sec=float(args.start_sec),
+            end_sec=float(args.end_sec),
+            step_sec=float(args.step_sec),
+            anchor_start_sec=float(args.start_sec),
+            progress_callback=checkpoint,
+        )
         extraction_elapsed = time.perf_counter() - extraction_started
         keyframes = list(ingest.get("keyframes") or [])
         image_paths = [str(row["path"]) for row in keyframes]
@@ -517,6 +825,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             debug_mode=False,
             use_ocr_stub=False,
             shadow_hand_tracking=True,
+            authoritative_hand_epochs=True,
             shadow_source_identity=source,
             shadow_table_identity=table,
         )
@@ -526,6 +835,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         production_result = pipeline.parse_hand(
             image_paths,
             frame_indices=source_frame_indices,
+            progress_callback=checkpoint,
         )
         parse_elapsed = time.perf_counter() - parse_started
         ocr_performance = pipeline.frame_parser.get_ocr_performance_stats()
@@ -535,6 +845,12 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         )
         shadow = dict(pipeline.shadow_hand_epoch_debug or {})
         epochs = summarize_epochs(shadow.get("epochs") or [], fps=fps)
+        hand_number_timeline = list(shadow.get("hand_number_timeline") or [])
+        distinct_hand_numbers: list[str] = []
+        for row in hand_number_timeline:
+            number = str(row.get("stable_hand_number") or "").strip()
+            if number and (not distinct_hand_numbers or distinct_hand_numbers[-1] != number):
+                distinct_hand_numbers.append(number)
         production_payload = production_result.model_dump(mode="json")
         production_digest = stable_json_sha256(production_payload)
         production_semantic_digest = stable_json_sha256(
@@ -571,6 +887,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                 "transition_patch": args.transition_patch,
                 "state_aware_mode": str(args.state_aware_mode),
                 "shadow_hand_tracking": True,
+                "authoritative_hand_epochs": True,
                 "sampling_step_sec": float(args.step_sec),
                 "sampling_step_frames": ingest.get("step_frames"),
                 "absolute_source_frame_identity": True,
@@ -590,13 +907,24 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                 "semantic_sha256": production_semantic_digest,
                 "hand_semantic_sha256": production_hand_digest,
                 "contains_shadow_fields": _contains_shadow_key(production_payload),
+                "data": production_payload,
             },
             "shadow": compact_shadow_payload(shadow, epochs),
             "ground_truth": ground_truth,
             "detected_hand_epochs": epochs,
+            "hand_number": {
+                "distinct_stable_hand_numbers": distinct_hand_numbers,
+                "distinct_count": len(distinct_hand_numbers),
+                "resulting_hand_epochs": len(epochs),
+                "changes": [
+                    row for row in hand_number_timeline if row.get("boundary_emitted")
+                ],
+                "timeline": hand_number_timeline,
+            },
             "comparison": comparison,
             "performance": {
                 "wall_time_sec": round(total_elapsed, 6),
+                "video_probe_sec": round(probe_elapsed, 6),
                 "frame_extraction_sec": round(extraction_elapsed, 6),
                 "pipeline_parse_sec": round(parse_elapsed, 6),
                 "video_duration_sec": float(probe["duration_sec"]),
@@ -609,6 +937,9 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                 "ocr_profile": ocr_performance,
                 "state_aware_profile": state_aware_performance,
                 "chat_similarity_profile": chat_similarity_performance,
+                "hand_start_snapshot": dict(
+                    (shadow.get("hand_start_snapshot") or {}).get("stats") or {}
+                ),
             },
         }
         _json_dump(output_path, payload)
@@ -621,6 +952,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         }, ensure_ascii=False, indent=2))
         return payload
     finally:
+        decoder_selection.__exit__(None, None, None)
         if temp_dir is not None:
             if args.keep_keyframes:
                 print(f"keyframes kept at: {temp_dir}")

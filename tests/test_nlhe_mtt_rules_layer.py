@@ -128,7 +128,14 @@ def test_rules_layer_flags_check_with_open_bet() -> None:
 
     result = assembler.assemble(events, seat_map=seat_map, starting_stacks={"A": 1000, "B": 1000, "C": 1000})
     hand = result["hands"][0]
-    assert "check_with_open_bet" in _impossible_codes(hand)
+    assert not any(
+        row.get("event_type") == "checks" and row.get("actor") == "B"
+        for row in hand.get("preflop_events") or []
+    )
+    assert "ILLEGAL_CHECK_FACING_BET" in {
+        str(row.get("reason") or "")
+        for row in (hand.get("preflop_legality") or {}).get("diagnostics") or []
+    }
 
 
 def test_rules_layer_flags_postflop_check_with_open_bet_as_impossible_and_forensic() -> None:

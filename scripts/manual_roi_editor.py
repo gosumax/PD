@@ -5,6 +5,7 @@ Targets:
 - seat nick (required)
 - seat stack (required)
 - chat_log (required)
+- global context ROIs, including hand_number and ante (optional)
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from app.config.settings import load_vision_settings
 from app.parsers.frame_parser import FrameParser
 from app.roi.manual_table_roi import (
     ALL_SEAT_FIELDS,
+    OPTIONAL_SEAT_FIELDS,
     OPTIONAL_GLOBAL_FIELDS,
     SUPPORTED_SEATS,
     extract_chat_rois,
@@ -46,6 +48,10 @@ TYPE_COLORS = {
     "stack": (0, 200, 255),
     "chat": (255, 0, 255),
     "global": (0, 128, 255),
+    "shown_cards": (255, 180, 0),
+    "action_bet": (80, 220, 255),
+    "showdown_status": (20, 255, 80),
+    "showdown_info_bar": (0, 210, 255),
 }
 
 
@@ -132,7 +138,7 @@ def load_template_baseline(
     seats: Dict[int, Dict[str, Optional[Rect]]] = {}
     for seat_no in range(1, SUPPORTED_SEATS + 1):
         zones = tpl.get_all_seat_zones(seat_no)
-        row: Dict[str, Optional[Rect]] = {k: None for k in ALL_SEAT_FIELDS}
+        row: Dict[str, Optional[Rect]] = {k: None for k in ALL_SEAT_FIELDS + OPTIONAL_SEAT_FIELDS}
         row["nick"] = _resolve_rect(parser, image, zones.get("name"), anchor="content")
         row["stack"] = _resolve_rect(parser, image, zones.get("stack_chips"), anchor="content")
         seats[seat_no] = row
@@ -169,13 +175,13 @@ def write_overlay_and_report(
     for seat_no in range(1, SUPPORTED_SEATS + 1):
         row = seats.get(seat_no) or {}
         out_row: Dict[str, object] = {"seat_no": seat_no}
-        for key in ALL_SEAT_FIELDS:
+        for key in ALL_SEAT_FIELDS + OPTIONAL_SEAT_FIELDS:
             rect = row.get(key)
             out_row[key] = rect
             if rect is None:
                 continue
             x1, y1, x2, y2 = rect
-            color = TYPE_COLORS["chat" if key == "chat" else key]
+            color = TYPE_COLORS.get(key, TYPE_COLORS["global"])
             cv2.rectangle(canvas, (x1, y1), (x2, y2), color, 2)
             cv2.putText(
                 canvas,
@@ -590,6 +596,13 @@ def build_targets() -> List[Target]:
     for key in ("nick", "stack"):
         for seat_no in range(1, SUPPORTED_SEATS + 1):
             targets.append(Target(scope="seat", key=key, seat_no=seat_no, required=True))
+    for seat_no in range(1, SUPPORTED_SEATS + 1):
+        targets.append(Target(scope="seat", key="shown_cards", seat_no=seat_no, required=False))
+    for seat_no in range(1, SUPPORTED_SEATS + 1):
+        targets.append(Target(scope="seat", key="action_bet", seat_no=seat_no, required=False))
+    for seat_no in range(1, SUPPORTED_SEATS + 1):
+        targets.append(Target(scope="seat", key="showdown_status", seat_no=seat_no, required=False))
+        targets.append(Target(scope="seat", key="showdown_info_bar", seat_no=seat_no, required=False))
     targets.append(Target(scope="chat", key="chat_log", required=True))
     for key in OPTIONAL_GLOBAL_FIELDS:
         targets.append(Target(scope="global", key=key, required=False))
@@ -610,11 +623,15 @@ def merge_loaded(
     chat_loaded = extract_chat_rois(loaded)
     global_loaded = extract_global_rois(loaded)
     for seat_no, rect in nick.items():
-        seats.setdefault(seat_no, {k: None for k in ALL_SEAT_FIELDS})["nick"] = clamp_rect(rect, frame_w, frame_h)
+        seats.setdefault(seat_no, {k: None for k in ALL_SEAT_FIELDS + OPTIONAL_SEAT_FIELDS})["nick"] = clamp_rect(rect, frame_w, frame_h)
     for seat_no, row in seat_zones.items():
-        slot = seats.setdefault(seat_no, {k: None for k in ALL_SEAT_FIELDS})
+        slot = seats.setdefault(seat_no, {k: None for k in ALL_SEAT_FIELDS + OPTIONAL_SEAT_FIELDS})
         if "stack_chips" in row:
             slot["stack"] = clamp_rect(row["stack_chips"], frame_w, frame_h)
+        if "cards_shown" in row:
+            slot["shown_cards"] = clamp_rect(row["cards_shown"], frame_w, frame_h)
+        if "action_bet" in row:
+            slot["action_bet"] = clamp_rect(row["action_bet"], frame_w, frame_h)
     chat_log_rect = chat_loaded.get("chat_log")
     if chat_log_rect is not None:
         chat["chat_log"] = clamp_rect(chat_log_rect, frame_w, frame_h)
@@ -629,6 +646,11 @@ def main() -> int:
     ap.add_argument("--load", default=None, help="Optional existing config path (new or legacy)")
     ap.add_argument("--out", default=str(DEFAULT_OUT), help="Unified output config path")
     ap.add_argument("--overlay-out-dir", default="debug/manual_roi_8max_1920x1080", help="Overlay/report output dir")
+    ap.add_argument(
+        "--target",
+        default=None,
+        help="Optional ROI target to focus initially (for example ante or global.ante)",
+    )
     args = ap.parse_args()
 
     reference_path = Path(args.reference)
@@ -644,7 +666,7 @@ def main() -> int:
 
     # Safety defaults for required fields.
     for seat_no in range(1, SUPPORTED_SEATS + 1):
-        slot = seats.setdefault(seat_no, {k: None for k in ALL_SEAT_FIELDS})
+        slot = seats.setdefault(seat_no, {k: None for k in ALL_SEAT_FIELDS + OPTIONAL_SEAT_FIELDS})
         if slot.get("nick") is None:
             slot["nick"] = clamp_rect((30 * seat_no, 30 * seat_no, 30 * seat_no + 140, 30 * seat_no + 30), frame_w, frame_h)
         if slot.get("stack") is None:
@@ -678,10 +700,19 @@ def main() -> int:
         baseline_global_rois=dict(global_rois),
         targets=targets,
     )
+    if args.target:
+        requested_target = str(args.target)
+        if "." not in requested_target:
+            requested_target = f"global.{requested_target}"
+        matching_indexes = [idx for idx, target in enumerate(targets) if target.id == requested_target]
+        if not matching_indexes:
+            valid_targets = ", ".join(target.id for target in targets)
+            raise ValueError(f"Unknown ROI target {args.target!r}; valid targets: {valid_targets}")
+        editor.target_index = matching_indexes[0]
     print(f"[manual-roi] reference={reference_path}")
     print(f"[manual-roi] load={load_path} (exists={load_path.exists()})")
     print(f"[manual-roi] out={args.out}")
-    print("[manual-roi] mode=manual (seat.nick, seat.stack, chat.chat_log, global.*)")
+    print(f"[manual-roi] mode=manual target={editor._current_target().id}")
     print("[manual-roi] Press 'h' for controls.")
     return editor.run()
 

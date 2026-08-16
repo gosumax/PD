@@ -1,0 +1,27 @@
+
+main.png
+size: 256,256
+format: RGBA8888
+filter: Linear,Linear
+repeat: none
+cross
+  rotate: false
+  xy: 136, 162
+  size: 91, 91
+  orig: 97, 97
+  offset: 3, 3
+  index: -1
+cross_line
+  rotate: true
+  xy: 136, 120
+  size: 40, 117
+  orig: 44, 121
+  offset: 1, 2
+  index: -1
+shine
+  rotate: false
+  xy: 2, 122
+  size: 132, 131
+  orig: 154, 151
+  offset: 10, 9
+  index: -1

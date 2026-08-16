@@ -6,6 +6,18 @@
   "save_debug_images": true,
   "save_roi_crops": true,
   "default_confidence_threshold": 0.8,
+  "hand_start_snapshot": {
+    "mode": "conditional_api",
+    "provider": "openai",
+    "provider_env": "HAND_START_SNAPSHOT_PROVIDER",
+    "openai_model_env": "OPENAI_MODEL",
+    "gemini_model_env": "GEMINI_MODEL",
+    "openai_api_key_env": "OPENAI_API_KEY",
+    "gemini_api_key_env": "GEMINI_API_KEY",
+    "cache_dir": "data/hand_start_snapshots",
+    "debug_artifacts": false,
+    "max_budget_usd": 0.0
+  },
   "vision": {
     "mode": "classic_only",
     "model": "gpt-4.1-mini",

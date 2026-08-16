@@ -100,6 +100,68 @@ def test_pasga_hints_emit_river_marker_from_pueep_variant() -> None:
     assert all(str(ev.get("street_hint_source") or "") == "ocr_pasga_progression" for ev in hint_rows)
 
 
+def test_next_hand_flop_hint_survives_previous_river_parser_state() -> None:
+    parser = ChatParser()
+    previous_tail = "\n".join(
+        [
+            "[14:34] @ Pasaaerca Onon (As Kd 7c)",
+            "[14:34] @ Pasaaerca Tepu (As Kd 7c Jd)",
+            "[14:34] @ Pasaaerca Pueep (As Kd 7c Jd 2h)",
+        ]
+    )
+    parser.process_snapshot(previous_tail, frame_index=1, known_nicks_map={})
+    assert parser.current_street == "river"
+
+    next_hand_flop = "[14:35] @ Pasaaerca Onon (2s 3d 4c)"
+    analysis = parser.process_snapshot(next_hand_flop, frame_index=2, known_nicks_map={})
+    events = list(analysis.get("events") or [])
+
+    assert any(str(event.get("event_type") or "") == "street_flop" for event in events)
+    assert parser.current_street == "flop"
+
+
+def test_short_dealer_street_row_survives_split_fragment_filter() -> None:
+    parser = ChatParser()
+
+    analysis = parser.process_snapshot(
+        "[23:06] @ Pasnaérca Onon |",
+        frame_index=1100,
+        known_nicks_map={},
+    )
+
+    markers = [
+        event
+        for event in list(analysis.get("events") or [])
+        if str(event.get("event_type") or "") == "street_flop"
+    ]
+    assert len(markers) == 1
+
+
+def test_street_occurrence_parser_preserves_reconstruction_identity() -> None:
+    parser = ChatParser()
+
+    markers = parser.parse_street_occurrences(
+        ["[23:07] @ Pasnaétca Tépu |"],
+        occurrence_ids=["actocc_turn_1"],
+    )
+
+    assert [str(event.get("event_type") or "") for event in markers] == ["street_turn"]
+    assert markers[0].get("street_occurrence_id") == "actocc_turn_1"
+    assert markers[0].get("occurrence_parse") is True
+
+
+def test_new_forced_bet_occurrence_resets_stale_viewport_street_context() -> None:
+    parser = ChatParser()
+    parser.current_street = "river"
+
+    parser.advance_occurrence_context(
+        "[23:07] @ zwing79 ctasut Gonbwoi 6naiing, 2 500",
+        known_nicks_map={1: "zwing79"},
+    )
+
+    assert parser.current_street == "preflop"
+
+
 def test_ocr_hint_marker_does_not_open_implicit_hand() -> None:
     assembler = HandAssembler()
     events = [

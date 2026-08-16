@@ -218,7 +218,7 @@ def test_reconstructed_history_does_not_retrigger_old_hand_boundaries() -> None:
     assert cache.hand.hand_id == "h3"
 
 
-def test_all_in_stops_polling_but_keeps_showdown_card_visibility() -> None:
+def test_all_in_stops_polling_without_fabricating_showdown_card_visibility() -> None:
     parser, image, calls = _terminal_parser(SeatHandState.ALL_IN)
 
     seat, label = parser._parse_single_seat(image, 1)
@@ -226,7 +226,9 @@ def test_all_in_stops_polling_but_keeps_showdown_card_visibility() -> None:
     assert calls == []
     assert label == "all_in_cache"
     assert seat.in_hand is True
-    assert seat.cards_visible is True
+    # Brightness in cards_shown is not enough: the targeted asset matcher in
+    # _parse_shown_cards is the only publisher of shown-card visibility.
+    assert seat.cards_visible is not True
     assert parser.state_aware.hand.seat(1).state is SeatHandState.ALL_IN
 
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from difflib import SequenceMatcher
+import hashlib
 import re
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 import unicodedata
@@ -14,6 +15,34 @@ from app.roi.chat_blocks import ChatBlock
 _TIMESTAMP_START_RE = re.compile(r"^\s*\[?\d{1,3}[:°В°]\d{2}\]?\s*", re.IGNORECASE)
 _TIMESTAMP_ANY_RE = re.compile(r"\[?\d{1,3}[:°В°]\d{2}\]?", re.IGNORECASE)
 _NUM_TOKEN_RE = re.compile(r"\d+")
+_OCCURRENCE_AMOUNT_RE = re.compile(
+    r"(?<![A-Za-zА-Яа-яЁё0-9])(?P<amount>\d(?:[\d.,]*\d)?(?:\s+\d{3})*)"
+)
+_OCCURRENCE_ACTOR_TOKEN_RE = re.compile(r"[A-Za-zА-Яа-яЁё0-9_]{2,32}")
+_OCCURRENCE_ACTOR_VISUAL_MAP = str.maketrans(
+    {"0": "o", "1": "l", "2": "z", "3": "e", "4": "a", "5": "s", "6": "b", "7": "t", "8": "b", "9": "g"}
+)
+_OCCURRENCE_ACTION_TOKEN_RE = re.compile(
+    r"(?P<fold>сбрас\w*|fold\w*|sbras\w*|c[6beé]pac\w*)"
+    r"|(?P<call>(?<!не)уравн\w*|call\w*|conac\w*|copac\w*|ypas\w*)"
+    r"|(?P<raise>nop[bp][A-Za-zА-Яа-яЁё]*?(?:g0|go|do|to|po|ro|ao|a0)(?=\d)|"
+    r"повыш\w*|raise\w*|nob\w*|nobl\w*|nos[bp]\w*|nost\w*|nop[bp]\w*|noeb\w*)"
+    r"|(?P<check>чек\w*|check\w*|chek\w*|4ek\w*|[qgaper]ena\w*\s+[vuy4]e[xk]\w*)"
+    r"|(?P<all_in>олл[-\s]?ин|all[-\s]?in|allin|ва[-\s]?банк)"
+    r"|(?P<forced_bet>crasu[A-Za-zА-Яа-яЁё]*?(?=\d)|став\w*|cta[bв6]\w*|stav\w*|crasu\w*|crapu\w*|craeu\w*|crae[mn]t\w*|ctasu\w*)",
+    re.IGNORECASE,
+)
+_HAND_BOUNDARY_RE = re.compile(
+    r"(?:начин\w*|nachin\w*|ha[uyimn]\w*)\s+"
+    r"(?:нов\w*|nov\w*|ho[pb]\w*)\s+"
+    r"(?:рук\w*|ruk\w*|pyk\w*)\s*#?\s*(?P<hand_id>\d{3,})",
+    re.IGNORECASE,
+)
+_OCCURRENCE_RESULT_TOKEN_RE = re.compile(
+    r"(?P<winner>выигр\w*|win\w*|s?b?bi[nmu]?r[pb]{2}\w*|spi[nm]?r[pb]{2}\w*)"
+    r"|(?P<return>получ\w*|nony[uy]a\w*)",
+    re.IGNORECASE,
+)
 _FORCED_BET_PREFIX_TS_RE = re.compile(r"^\s*(?P<ts>\[?\d{1,3}[:°В°]\d{2}\]?)\s*", re.IGNORECASE)
 _FORCED_BET_PREFIX_LINE_RE = re.compile(
     r"^\s*\[?\d{1,3}[:°В°]\d{2}\]?\s*@\s*[^\s]{1,32}\s+"
@@ -60,8 +89,13 @@ class ChatBlockReconstructor:
         self._blocks: Dict[str, _BlockSnapshot] = {}
         self._last_messages: List[str] = []
         self._last_message_keys: List[str] = []
+        self._last_occurrence_ids: List[str] = []
+        self._occurrence_first_frames: Dict[str, int] = {}
+        self._strong_action_occurrence_ids: set[str] = set()
         self._last_reconstruction_evidence: List[Dict[str, Any]] = []
         self._last_processed_frame_index: Optional[int] = None
+        self._active_visual_hand_id: Optional[str] = None
+        self._active_visual_street_anchor: Optional[Tuple[str, str]] = None
         self._visible_records: Dict[Tuple[str, Tuple[Tuple[str, int, int], ...]], Dict[str, Any]] = {}
         self._visibility_gaps: Dict[Tuple[str, Tuple[Tuple[str, int, int], ...]], Dict[str, Any]] = {}
 
@@ -70,8 +104,13 @@ class ChatBlockReconstructor:
         self._blocks = {}
         self._last_messages = []
         self._last_message_keys = []
+        self._last_occurrence_ids = []
+        self._occurrence_first_frames = {}
+        self._strong_action_occurrence_ids = set()
         self._last_reconstruction_evidence = []
         self._last_processed_frame_index = None
+        self._active_visual_hand_id = None
+        self._active_visual_street_anchor = None
         self._visible_records = {}
         self._visibility_gaps = {}
 
@@ -96,9 +135,13 @@ class ChatBlockReconstructor:
                 "ordered_visual_lines": [],
                 "ordered_source_lines": [],
                 "reconstructed_messages": [],
+                "reconstructed_message_occurrence_ids": [],
+                "reconstructed_message_occurrence_first_frame_indices": [],
                 "reconstructed_message_evidence": [],
                 "reconstructed_message_keys": [],
                 "new_messages": [],
+                "new_message_occurrence_ids": [],
+                "new_message_occurrence_first_frame_indices": [],
                 "dropped_as_seen_messages": [],
                 "overlap_count": 0,
                 "continuation_stitches": [],
@@ -227,9 +270,131 @@ class ChatBlockReconstructor:
             scanned_block_ids=set(scanned_ids),
         )
         reconstructed_message_keys = [self._message_key(msg) for msg in reconstructed_messages]
-        overlap_count = self._tail_head_overlap(self._last_message_keys, reconstructed_message_keys)
-        new_messages = list(reconstructed_messages[overlap_count:]) if reconstructed_messages else []
-        dropped_as_seen_messages = list(reconstructed_messages[:overlap_count]) if overlap_count > 0 else []
+        occurrence_matches = self._occurrence_alignment(
+            self._last_messages,
+            reconstructed_messages,
+        )
+        occurrence_matches.extend(
+            self._result_occurrence_alignment(
+                self._last_messages,
+                reconstructed_messages,
+                existing_matches=occurrence_matches,
+            )
+        )
+        occurrence_matches = self._filter_matches_at_new_hand_boundary(
+            occurrence_matches,
+            current_messages=reconstructed_messages,
+        )
+        occurrence_matches = self._filter_matches_at_new_street_boundary(
+            occurrence_matches,
+            current_messages=reconstructed_messages,
+        )
+        occurrence_matches.sort(key=lambda row: (int(row[1]), int(row[0])))
+        matched_current = {current_index for _previous_index, current_index in occurrence_matches}
+        unmatched_message_indices = [
+            index for index in range(len(reconstructed_messages)) if index not in matched_current
+        ]
+        upgraded_message_indices: List[int] = []
+        for previous_index, current_index in occurrence_matches:
+            if previous_index >= len(self._last_occurrence_ids):
+                continue
+            occurrence_id = self._last_occurrence_ids[previous_index]
+            if (
+                occurrence_id not in self._strong_action_occurrence_ids
+                and self._is_strong_action_text(reconstructed_messages[current_index])
+            ):
+                upgraded_message_indices.append(int(current_index))
+        new_message_indices = sorted(
+            set(unmatched_message_indices) | set(upgraded_message_indices)
+        )
+        dropped_message_indices = sorted(matched_current)
+        new_messages = [reconstructed_messages[index] for index in new_message_indices]
+        dropped_as_seen_messages = [
+            reconstructed_messages[index] for index in dropped_message_indices
+        ]
+        overlap_count = len(occurrence_matches)
+
+        occurrence_ids: List[str | None] = [None] * len(reconstructed_messages)
+        occurrence_diagnostics: List[Dict[str, Any]] = []
+        stale_overlay_suppressed = 0
+        for previous_index, current_index in occurrence_matches:
+            occurrence_id = (
+                self._last_occurrence_ids[previous_index]
+                if previous_index < len(self._last_occurrence_ids)
+                else self._new_occurrence_id(
+                    frame_index=frame_index,
+                    message_index=current_index,
+                    text=reconstructed_messages[current_index],
+                )
+            )
+            occurrence_ids[current_index] = occurrence_id
+            self._occurrence_first_frames.setdefault(str(occurrence_id), int(frame_index))
+            previous_action = self._action_occurrence_anchor(
+                self._last_messages[previous_index]
+            )
+            current_action = self._action_occurrence_anchor(
+                reconstructed_messages[current_index]
+            )
+            action_changed = bool(
+                previous_action
+                and current_action
+                and previous_action[0] == current_action[0]
+                and self._actor_anchor_eq(previous_action[1], current_action[1])
+                and previous_action[2] != current_action[2]
+            )
+            stale_overlay_suppressed += int(action_changed)
+            if previous_action or current_action:
+                occurrence_diagnostics.append(
+                    {
+                        "code": (
+                            "ACTION_STALE_OVERLAY_SUPPRESSED"
+                            if action_changed
+                            else "ACTION_OCCURRENCE_REUSED"
+                        ),
+                        "occurrence_id": occurrence_id,
+                        "previous_message_index": int(previous_index),
+                        "current_message_index": int(current_index),
+                        "previous_text": str(self._last_messages[previous_index]),
+                        "current_text": str(reconstructed_messages[current_index]),
+                    }
+                )
+        for current_index in new_message_indices:
+            if occurrence_ids[current_index] is not None:
+                occurrence_diagnostics.append(
+                    {
+                        "code": "ACTION_OCCURRENCE_RECOGNITION_UPGRADED",
+                        "occurrence_id": str(occurrence_ids[current_index]),
+                        "current_message_index": int(current_index),
+                        "current_text": str(reconstructed_messages[current_index]),
+                    }
+                )
+                continue
+            occurrence_id = self._new_occurrence_id(
+                frame_index=frame_index,
+                message_index=current_index,
+                text=reconstructed_messages[current_index],
+            )
+            occurrence_ids[current_index] = occurrence_id
+            self._occurrence_first_frames.setdefault(str(occurrence_id), int(frame_index))
+            if self._action_occurrence_anchor(reconstructed_messages[current_index]):
+                occurrence_diagnostics.append(
+                    {
+                        "code": "ACTION_NEW_OCCURRENCE",
+                        "occurrence_id": occurrence_id,
+                        "current_message_index": int(current_index),
+                        "current_text": str(reconstructed_messages[current_index]),
+                    }
+                )
+        for current_index, occurrence_id in enumerate(occurrence_ids):
+            if occurrence_id and self._is_strong_action_text(
+                reconstructed_messages[current_index]
+            ):
+                self._strong_action_occurrence_ids.add(str(occurrence_id))
+
+        occurrence_first_frames = [
+            int(self._occurrence_first_frames.get(str(occurrence_id), int(frame_index)))
+            for occurrence_id in occurrence_ids
+        ]
 
         out = {
             "frame_index": int(frame_index),
@@ -246,8 +411,27 @@ class ChatBlockReconstructor:
             "reconstructed_message_evidence": list(reconstructed_message_evidence),
             "reconstructed_message_keys": list(reconstructed_message_keys),
             "new_messages": list(new_messages),
+            "new_message_indices": [int(index) for index in new_message_indices],
             "dropped_as_seen_messages": list(dropped_as_seen_messages),
             "overlap_count": int(overlap_count),
+            "occurrence_match_count": int(len(occurrence_matches)),
+            "occurrence_reused_count": int(len(occurrence_matches)),
+            "occurrence_new_count": int(len(unmatched_message_indices)),
+            "occurrence_recognition_upgrade_count": int(
+                len(upgraded_message_indices)
+            ),
+            "stale_overlay_suppressed_count": int(stale_overlay_suppressed),
+            "reconstructed_message_occurrence_ids": [str(value) for value in occurrence_ids],
+            "reconstructed_message_occurrence_first_frame_indices": list(
+                occurrence_first_frames
+            ),
+            "new_message_occurrence_ids": [
+                str(occurrence_ids[index]) for index in new_message_indices
+            ],
+            "new_message_occurrence_first_frame_indices": [
+                int(occurrence_first_frames[index]) for index in new_message_indices
+            ],
+            "occurrence_diagnostics": occurrence_diagnostics,
             "continuation_stitches": list(reconstruction_debug.get("continuation_stitches") or []),
             "dedup_dropped_messages": list(reconstruction_debug.get("dedup_dropped_messages") or []),
             "visibility_gaps": list(visibility_gaps),
@@ -255,6 +439,7 @@ class ChatBlockReconstructor:
 
         self._last_messages = list(reconstructed_messages)
         self._last_message_keys = list(reconstructed_message_keys)
+        self._last_occurrence_ids = [str(value) for value in occurrence_ids]
         return out
 
     def _normalize_block_lines(self, lines: List[str]) -> List[str]:
@@ -800,3 +985,326 @@ class ChatBlockReconstructor:
             if ok:
                 return int(overlap)
         return 0
+
+    def _occurrence_alignment(
+        self,
+        previous_messages: List[str],
+        current_messages: List[str],
+    ) -> List[Tuple[int, int]]:
+        """Return an ordered one-to-one visual-occurrence alignment.
+
+        Chat history is a persistent viewport.  A full rescan may alter every OCR
+        spelling and line hash, so suffix equality alone is insufficient.  The
+        small (normally <= 21 row) LCS keeps still-visible rows attached to their
+        prior occurrence while leaving appended rows as genuinely new evidence.
+        """
+
+        previous_count = len(previous_messages)
+        current_count = len(current_messages)
+        if not previous_count or not current_count:
+            return []
+        lengths = [
+            [0] * (current_count + 1) for _ in range(previous_count + 1)
+        ]
+        for previous_index in range(previous_count - 1, -1, -1):
+            for current_index in range(current_count - 1, -1, -1):
+                if self._occurrence_eq(
+                    previous_messages[previous_index],
+                    current_messages[current_index],
+                ):
+                    lengths[previous_index][current_index] = (
+                        1 + lengths[previous_index + 1][current_index + 1]
+                    )
+                else:
+                    lengths[previous_index][current_index] = max(
+                        lengths[previous_index + 1][current_index],
+                        lengths[previous_index][current_index + 1],
+                    )
+
+        matches: List[Tuple[int, int]] = []
+        previous_index = 0
+        current_index = 0
+        while previous_index < previous_count and current_index < current_count:
+            if self._occurrence_eq(
+                previous_messages[previous_index],
+                current_messages[current_index],
+            ) and lengths[previous_index][current_index] == (
+                1 + lengths[previous_index + 1][current_index + 1]
+            ):
+                matches.append((previous_index, current_index))
+                previous_index += 1
+                current_index += 1
+            elif lengths[previous_index + 1][current_index] >= lengths[previous_index][current_index + 1]:
+                previous_index += 1
+            else:
+                current_index += 1
+        return matches
+
+    def _occurrence_eq(self, previous: str, current: str) -> bool:
+        if self._message_eq(self._message_key(previous), self._message_key(current)):
+            return True
+        previous_hand = self._hand_boundary_id(previous)
+        current_hand = self._hand_boundary_id(current)
+        if previous_hand is not None and current_hand is not None:
+            return previous_hand == current_hand
+        previous_street = self._street_occurrence_anchor(previous)
+        current_street = self._street_occurrence_anchor(current)
+        if previous_street is not None and current_street is not None:
+            return previous_street == current_street
+        previous_action = self._action_occurrence_anchor(previous)
+        current_action = self._action_occurrence_anchor(current)
+        if previous_action is None or current_action is None:
+            return False
+        if previous_action[0] != current_action[0] or not self._actor_anchor_eq(
+            previous_action[1], current_action[1]
+        ):
+            return False
+        if previous_action[2] == current_action[2]:
+            previous_amount = previous_action[3]
+            current_amount = current_action[3]
+            return not (
+                previous_amount is not None
+                and current_amount is not None
+                and int(previous_amount) != int(current_amount)
+            )
+        # The evidence-backed glyph confusion is FOLD <-> CALL (c6pac/cépac
+        # versus cOpac).  Keep this one ambiguity inside a still-visible row;
+        # other action changes are distinct logical occurrences.
+        return {previous_action[2], current_action[2]} == {"fold", "call"}
+
+    def _filter_matches_at_new_hand_boundary(
+        self,
+        matches: List[Tuple[int, int]],
+        *,
+        current_messages: List[str],
+    ) -> List[Tuple[int, int]]:
+        """Never reuse a visual occurrence across an observed new-hand row."""
+
+        boundaries = [
+            (index, self._hand_boundary_id(message))
+            for index, message in enumerate(current_messages)
+        ]
+        boundaries = [row for row in boundaries if row[1]]
+        if not boundaries:
+            return list(matches)
+
+        boundary_index, hand_id = boundaries[-1]
+        is_new_hand = str(hand_id) != str(self._active_visual_hand_id or "")
+        self._active_visual_hand_id = str(hand_id)
+        if not is_new_hand:
+            return list(matches)
+        self._active_visual_street_anchor = None
+
+        # Rows above the marker can still be the previous hand's visible tail.
+        # The marker and every row below it belong to a new occurrence domain.
+        return [
+            (previous_index, current_index)
+            for previous_index, current_index in matches
+            if int(current_index) < int(boundary_index)
+        ]
+
+    @staticmethod
+    def _hand_boundary_id(text: str) -> Optional[str]:
+        match = _HAND_BOUNDARY_RE.search(str(text or ""))
+        if match is None:
+            return None
+        return str(match.group("hand_id") or "").strip() or None
+
+    def _filter_matches_at_new_street_boundary(
+        self,
+        matches: List[Tuple[int, int]],
+        *,
+        current_messages: List[str],
+    ) -> List[Tuple[int, int]]:
+        boundaries = [
+            (index, self._street_occurrence_anchor(message))
+            for index, message in enumerate(current_messages)
+        ]
+        boundaries = [row for row in boundaries if row[1] is not None]
+        if not boundaries:
+            return list(matches)
+
+        boundary_index, street_anchor = boundaries[-1]
+        is_new_street = street_anchor != self._active_visual_street_anchor
+        self._active_visual_street_anchor = street_anchor
+        if not is_new_street:
+            return list(matches)
+        return [
+            (previous_index, current_index)
+            for previous_index, current_index in matches
+            if int(current_index) < int(boundary_index)
+        ]
+
+    def _result_occurrence_alignment(
+        self,
+        previous_messages: List[str],
+        current_messages: List[str],
+        *,
+        existing_matches: List[Tuple[int, int]],
+    ) -> List[Tuple[int, int]]:
+        """Match result rows separately so they cannot perturb action LCS."""
+
+        used_previous = {int(row[0]) for row in existing_matches}
+        used_current = {int(row[1]) for row in existing_matches}
+        previous_rows = [
+            (index, self._result_occurrence_anchor(message))
+            for index, message in enumerate(previous_messages)
+            if index not in used_previous
+        ]
+        current_rows = [
+            (index, self._result_occurrence_anchor(message))
+            for index, message in enumerate(current_messages)
+            if index not in used_current
+        ]
+        previous_rows = [row for row in previous_rows if row[1] is not None]
+        current_rows = [row for row in current_rows if row[1] is not None]
+        if not previous_rows or not current_rows:
+            return []
+
+        matches: List[Tuple[int, int]] = []
+        previous_cursor = 0
+        for current_index, current_anchor in current_rows:
+            for offset in range(previous_cursor, len(previous_rows)):
+                previous_index, previous_anchor = previous_rows[offset]
+                if not self._result_anchor_eq(previous_anchor, current_anchor):
+                    continue
+                matches.append((int(previous_index), int(current_index)))
+                previous_cursor = offset + 1
+                break
+        return matches
+
+    @staticmethod
+    def _result_anchor_eq(
+        previous: Tuple[str, str, str, int | None] | None,
+        current: Tuple[str, str, str, int | None] | None,
+    ) -> bool:
+        if previous is None or current is None:
+            return False
+        return bool(
+            previous[0] == current[0]
+            and ChatBlockReconstructor._actor_anchor_eq(previous[1], current[1])
+            and previous[2] == current[2]
+            and previous[3] is not None
+            and current[3] is not None
+            and int(previous[3]) == int(current[3])
+        )
+
+    @staticmethod
+    def _street_occurrence_anchor(text: str) -> Tuple[str, str] | None:
+        """Match one still-visible dealer street row across OCR/card drift."""
+
+        value = str(text or "").strip()
+        timestamp_match = _TIMESTAMP_START_RE.match(value)
+        if timestamp_match is None:
+            return None
+        timestamp = str(timestamp_match.group(0) or "").strip(" []").replace("°", ":")
+        plain = unicodedata.normalize("NFKD", value[timestamp_match.end() :])
+        token = "".join(ch for ch in plain if not unicodedata.combining(ch)).casefold()
+        token = re.sub(r"[^a-zа-я]+", " ", token, flags=re.IGNORECASE)
+        if not re.search(r"\bpas\w*", token, flags=re.IGNORECASE):
+            return None
+        if re.search(r"\b(?:onon\w*|onan\w*|non)\b", token, flags=re.IGNORECASE):
+            return timestamp, "flop"
+        if re.search(r"\bte+p\w*", token, flags=re.IGNORECASE):
+            return timestamp, "turn"
+        if re.search(r"\b(?:riv\w*|pube\w*|pue\w*|puse\w*)\b", token, flags=re.IGNORECASE):
+            return timestamp, "river"
+        return None
+
+    @staticmethod
+    def _actor_anchor_eq(previous: str, current: str) -> bool:
+        if previous == current:
+            return True
+        match = SequenceMatcher(a=str(previous), b=str(current)).find_longest_match()
+        ratio = match.size / max(1, min(len(str(previous)), len(str(current))))
+        return bool(match.size >= 5 and ratio >= 0.75)
+
+    @staticmethod
+    def _is_strong_action_text(text: str) -> bool:
+        value = str(text or "")
+        timestamp_match = _TIMESTAMP_START_RE.match(value)
+        if timestamp_match is None:
+            return False
+        action_match = _OCCURRENCE_ACTION_TOKEN_RE.search(
+            value[timestamp_match.end() :]
+        )
+        if action_match is None:
+            return False
+        token = str(action_match.group(0) or "").casefold()
+        anchor = ChatBlockReconstructor._action_occurrence_anchor(value)
+        if action_match.lastgroup == "raise":
+            return bool(anchor is not None and anchor[3] is not None)
+        return not (
+            action_match.lastgroup == "forced_bet"
+            and re.fullmatch(r"crae[mn]t\w*", token, flags=re.IGNORECASE)
+        )
+
+    @staticmethod
+    def _action_occurrence_anchor(text: str) -> Tuple[str, str, str, int | None] | None:
+        value = str(text or "").strip()
+        timestamp_match = _TIMESTAMP_START_RE.match(value)
+        if timestamp_match is None:
+            return None
+        timestamp = str(timestamp_match.group(0) or "").strip(" []").replace("°", ":")
+        remainder = value[timestamp_match.end() :]
+        action_match = _OCCURRENCE_ACTION_TOKEN_RE.search(remainder)
+        if action_match is None:
+            return None
+        actor_tokens = _OCCURRENCE_ACTOR_TOKEN_RE.findall(
+            remainder[: action_match.start()]
+        )
+        if not actor_tokens:
+            return None
+        actor = (
+            str(actor_tokens[-1])
+            .casefold()
+            .replace("ё", "е")
+            .translate(_OCCURRENCE_ACTOR_VISUAL_MAP)
+        )
+        action = str(action_match.lastgroup or "")
+        amount_match = _OCCURRENCE_AMOUNT_RE.search(
+            remainder[action_match.end() :]
+        )
+        amount = (
+            int(re.sub(r"\D+", "", str(amount_match.group("amount"))))
+            if amount_match is not None
+            else None
+        )
+        return timestamp, actor, action, amount
+
+    @staticmethod
+    def _result_occurrence_anchor(text: str) -> Tuple[str, str, str, int | None] | None:
+        value = str(text or "").strip()
+        timestamp_match = _TIMESTAMP_START_RE.match(value)
+        if timestamp_match is None:
+            return None
+        timestamp = str(timestamp_match.group(0) or "").strip(" []").replace("°", ":")
+        remainder = value[timestamp_match.end() :]
+        result_match = _OCCURRENCE_RESULT_TOKEN_RE.search(remainder)
+        if result_match is None:
+            return None
+        actor_tokens = _OCCURRENCE_ACTOR_TOKEN_RE.findall(
+            remainder[: result_match.start()]
+        )
+        if not actor_tokens:
+            return None
+        actor = (
+            str(actor_tokens[-1])
+            .casefold()
+            .replace("ё", "е")
+            .translate(_OCCURRENCE_ACTOR_VISUAL_MAP)
+        )
+        amount_match = _OCCURRENCE_AMOUNT_RE.search(
+            remainder[result_match.end() :]
+        )
+        amount = (
+            int(re.sub(r"\D+", "", str(amount_match.group("amount"))))
+            if amount_match is not None
+            else None
+        )
+        return timestamp, actor, str(result_match.lastgroup or ""), amount
+
+    @staticmethod
+    def _new_occurrence_id(*, frame_index: int, message_index: int, text: str) -> str:
+        payload = f"{int(frame_index)}|{int(message_index)}|{str(text)}"
+        return "actocc_" + hashlib.sha256(payload.encode("utf-8")).hexdigest()

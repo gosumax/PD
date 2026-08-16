@@ -1,0 +1,384 @@
+
+main.png
+size: 1024,551
+format: RGBA8888
+filter: Linear,Linear
+repeat: none
+BombPot_BackLight
+  rotate: true
+  xy: 834, 409
+  size: 140, 131
+  orig: 140, 131
+  offset: 0, 0
+  index: -1
+BombPot_BaseBall
+  rotate: false
+  xy: 2, 229
+  size: 118, 118
+  orig: 118, 118
+  offset: 0, 0
+  index: -1
+BombPot_CentrLightBall
+  rotate: false
+  xy: 657, 245
+  size: 120, 120
+  orig: 120, 120
+  offset: 0, 0
+  index: -1
+BombPot_ContrLightBall
+  rotate: false
+  xy: 304, 314
+  size: 235, 235
+  orig: 235, 235
+  offset: 0, 0
+  index: -1
+BombPot_Cord_1
+  rotate: false
+  xy: 779, 269
+  size: 33, 96
+  orig: 33, 96
+  offset: 0, 0
+  index: -1
+BombPot_Cord_2
+  rotate: true
+  xy: 924, 50
+  size: 33, 96
+  orig: 33, 96
+  offset: 0, 0
+  index: -1
+BombPot_Cord_3
+  rotate: true
+  xy: 488, 49
+  size: 33, 96
+  orig: 33, 96
+  offset: 0, 0
+  index: -1
+BombPot_Cord_4
+  rotate: true
+  xy: 586, 47
+  size: 33, 96
+  orig: 33, 96
+  offset: 0, 0
+  index: -1
+BombPot_Cord_EndBurn
+  rotate: true
+  xy: 788, 44
+  size: 63, 75
+  orig: 63, 75
+  offset: 0, 0
+  index: -1
+BombPot_Cord_EndBurn_Fire
+  rotate: false
+  xy: 193, 2
+  size: 51, 47
+  orig: 51, 47
+  offset: 0, 0
+  index: -1
+BombPot_Counter_BG
+  rotate: true
+  xy: 541, 258
+  size: 291, 114
+  orig: 291, 114
+  offset: 0, 0
+  index: -1
+BombPot_Counter_Shadow
+  rotate: false
+  xy: 242, 220
+  size: 145, 92
+  orig: 145, 92
+  offset: 0, 0
+  index: -1
+BombPot_Counter_Text
+  rotate: false
+  xy: 741, 109
+  size: 160, 44
+  orig: 160, 44
+  offset: 0, 0
+  index: -1
+BombPot_Cup
+  rotate: false
+  xy: 779, 155
+  size: 111, 104
+  orig: 111, 104
+  offset: 0, 0
+  index: -1
+BombPot_Exsplosion_1_2
+  rotate: true
+  xy: 657, 367
+  size: 182, 175
+  orig: 182, 175
+  offset: 0, 0
+  index: -1
+BombPot_Exsplosion_2_2
+  rotate: false
+  xy: 389, 203
+  size: 114, 109
+  orig: 114, 109
+  offset: 0, 0
+  index: -1
+BombPot_Exsplosion_3_2
+  rotate: false
+  xy: 505, 84
+  size: 86, 82
+  orig: 86, 82
+  offset: 0, 0
+  index: -1
+BombPot_Exsplosion_4
+  rotate: true
+  xy: 347, 36
+  size: 71, 65
+  orig: 71, 65
+  offset: 0, 0
+  index: -1
+BombPot_FireGlareBomb_1
+  rotate: true
+  xy: 126, 6
+  size: 43, 65
+  orig: 43, 65
+  offset: 0, 0
+  index: -1
+BombPot_FireGlareBomb_2
+  rotate: true
+  xy: 488, 9
+  size: 38, 57
+  orig: 38, 57
+  offset: 0, 0
+  index: -1
+BombPot_FireGlow_Main
+  rotate: false
+  xy: 174, 51
+  size: 78, 78
+  orig: 78, 78
+  offset: 0, 0
+  index: -1
+BombPot_Particles
+  rotate: false
+  xy: 2, 349
+  size: 300, 200
+  orig: 300, 200
+  offset: 0, 0
+  index: -1
+BombPot_Patch
+  rotate: false
+  xy: 242, 325
+  size: 44, 22
+  orig: 44, 22
+  offset: 0, 0
+  index: -1
+BombPot_PicOnBomb_1
+  rotate: 270
+  xy: 892, 171
+  size: 88, 121
+  orig: 88, 121
+  offset: 0, 0
+  index: -1
+BombPot_PicOnBomb_2
+  rotate: true
+  xy: 505, 168
+  size: 88, 121
+  orig: 88, 121
+  offset: 0, 0
+  index: -1
+BombPot_Pixel
+  rotate: false
+  xy: 1019, 548
+  size: 1, 1
+  orig: 1, 1
+  offset: 0, 0
+  index: -1
+BombPot_Ray
+  rotate: false
+  xy: 505, 285
+  size: 25, 27
+  orig: 25, 27
+  offset: 0, 0
+  index: -1
+BombPot_Shadow
+  rotate: false
+  xy: 960, 263
+  size: 54, 54
+  orig: 54, 54
+  offset: 0, 0
+  index: -1
+BombPot_ShadowBall
+  rotate: false
+  xy: 122, 229
+  size: 118, 118
+  orig: 118, 118
+  offset: 0, 0
+  index: -1
+BombPot_Spark_Move_1
+  rotate: false
+  xy: 779, 262
+  size: 44, 5
+  orig: 44, 5
+  offset: 0, 0
+  index: -1
+BombPot_Spark_Move_2
+  rotate: false
+  xy: 697, 141
+  size: 37, 7
+  orig: 37, 7
+  offset: 0, 0
+  index: -1
+BombPot_Spark_Move_3
+  rotate: false
+  xy: 324, 209
+  size: 51, 9
+  orig: 51, 9
+  offset: 0, 0
+  index: -1
+BombPot_Spark_Move_4
+  rotate: false
+  xy: 242, 315
+  size: 39, 8
+  orig: 39, 8
+  offset: 0, 0
+  index: -1
+BombPot_Sparks_1
+  rotate: true
+  xy: 118, 140
+  size: 87, 103
+  orig: 87, 103
+  offset: 0, 0
+  index: -1
+BombPot_Sparks_2
+  rotate: false
+  xy: 834, 261
+  size: 124, 146
+  orig: 124, 146
+  offset: 0, 0
+  index: -1
+BombPot_TxtShadow_B_1
+  rotate: true
+  xy: 414, 37
+  size: 57, 72
+  orig: 57, 72
+  offset: 0, 0
+  index: -1
+BombPot_TxtShadow_B_2
+  rotate: true
+  xy: 924, 4
+  size: 44, 59
+  orig: 44, 59
+  offset: 0, 0
+  index: -1
+BombPot_TxtShadow_M
+  rotate: false
+  xy: 865, 46
+  size: 57, 61
+  orig: 57, 61
+  offset: 0, 0
+  index: -1
+BombPot_TxtShadow_O_1
+  rotate: true
+  xy: 64, 11
+  size: 47, 60
+  orig: 47, 60
+  offset: 0, 0
+  index: -1
+BombPot_TxtShadow_O_2
+  rotate: true
+  xy: 2, 21
+  size: 48, 60
+  orig: 48, 60
+  offset: 0, 0
+  index: -1
+BombPot_TxtShadow_P
+  rotate: false
+  xy: 967, 481
+  size: 50, 68
+  orig: 50, 68
+  offset: 0, 0
+  index: -1
+BombPot_TxtShadow_T
+  rotate: false
+  xy: 967, 414
+  size: 47, 65
+  orig: 47, 65
+  offset: 0, 0
+  index: -1
+BombPot_Txt_B_1
+  rotate: true
+  xy: 2, 143
+  size: 84, 114
+  orig: 84, 114
+  offset: 0, 0
+  index: -1
+BombPot_Txt_B_2
+  rotate: false
+  xy: 960, 319
+  size: 59, 88
+  orig: 59, 88
+  offset: 0, 0
+  index: -1
+BombPot_Txt_M
+  rotate: true
+  xy: 930, 85
+  size: 84, 92
+  orig: 84, 92
+  offset: 0, 0
+  index: -1
+BombPot_Txt_O_1
+  rotate: true
+  xy: 697, 43
+  size: 64, 89
+  orig: 64, 89
+  offset: 0, 0
+  index: -1
+BombPot_Txt_O_2
+  rotate: true
+  xy: 254, 41
+  size: 66, 91
+  orig: 66, 91
+  offset: 0, 0
+  index: -1
+BombPot_Txt_P
+  rotate: false
+  xy: 419, 96
+  size: 69, 105
+  orig: 69, 105
+  offset: 0, 0
+  index: -1
+BombPot_Txt_T
+  rotate: true
+  xy: 593, 82
+  size: 66, 102
+  orig: 66, 102
+  offset: 0, 0
+  index: -1
+Smoke_1
+  rotate: false
+  xy: 2, 71
+  size: 89, 70
+  orig: 89, 70
+  offset: 0, 0
+  index: -1
+Smoke_2
+  rotate: false
+  xy: 324, 109
+  size: 93, 92
+  orig: 93, 92
+  offset: 0, 0
+  index: -1
+Smoke_3
+  rotate: true
+  xy: 93, 60
+  size: 78, 79
+  orig: 78, 79
+  offset: 0, 0
+  index: -1
+Smoke_4
+  rotate: true
+  xy: 223, 131
+  size: 87, 99
+  orig: 87, 99
+  offset: 0, 0
+  index: -1
+Smokes_Shadow
+  rotate: false
+  xy: 627, 150
+  size: 112, 93
+  orig: 112, 93
+  offset: 0, 0
+  index: -1

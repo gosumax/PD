@@ -106,6 +106,12 @@ class SeatOccupantIdentity:
     pending_first_hand_generation: int | None = None
     last_decision: NickIdentityDecision | None = None
     last_roi_decision: ROIChangeDecision | None = None
+    # Production evidence catalog, scoped to one seat occupant resolver.  Raw
+    # spellings remain observations; they are never aliases merely because
+    # they were seen in the same HandEpoch.
+    raw_variants: dict[str, dict[str, Any]] = field(default_factory=dict)
+    identity_resolution_source: str | None = None
+    replacement_reason: str | None = None
 
 
 @dataclass
@@ -403,6 +409,21 @@ class StateAwareParserCache:
                 self._nick_identity_counts["nick_shadow_would_skip_ocr_frames"] += 1
 
         valid_nick = self._valid_identity_nick(baseline_nick)
+        if valid_nick is not None and calls:
+            variant = dict(identity.raw_variants.get(valid_nick) or {})
+            variant["count"] = int(variant.get("count") or 0) + 1
+            variant["first_frame"] = (
+                int(variant["first_frame"])
+                if variant.get("first_frame") is not None
+                else int(self._frame_index)
+            )
+            variant["last_frame"] = int(self._frame_index)
+            variant["max_confidence"] = round(
+                max(float(variant.get("max_confidence") or 0.0), float(confidence)),
+                4,
+            )
+            variant["provenance"] = "nickname_ocr"
+            identity.raw_variants[valid_nick] = variant
         trusted_before = self._valid_identity_nick(identity.trusted_nick)
         different_valid_nick = bool(
             valid_nick
@@ -470,6 +491,12 @@ class StateAwareParserCache:
                     identity.confidence = float(confidence)
                     identity.stable_hits = identity.pending_hits
                     identity.status = "trusted"
+                    identity.identity_resolution_source = "repeated_roster_constrained_ocr"
+                    identity.replacement_reason = (
+                        "confirmed_empty_to_occupied"
+                        if became_occupied
+                        else "initial_repeated_identity_evidence"
+                    )
                     identity.pending_nick = None
                     identity.pending_hits = 0
                     self._nick_identity_counts["nick_first_resolutions"] += 1
@@ -516,6 +543,8 @@ class StateAwareParserCache:
                     identity.status = "trusted"
                     identity.pending_nick = None
                     identity.pending_hits = 0
+                    identity.identity_resolution_source = "repeated_roster_constrained_ocr"
+                    identity.replacement_reason = "repeated_authoritative_new_occupant"
                     if self.nick_identity_production_enabled:
                         self.session.seat_nicks[seat_no] = identity_evidence_nick
                         self.session.seat_nick_confidence[seat_no] = float(confidence)
@@ -842,12 +871,18 @@ class StateAwareParserCache:
         if nick:
             nick_value = str(nick).strip()
             if nick_value:
-                self.session.seat_nicks[seat_no] = nick_value
-                self.session.seat_nick_confidence[seat_no] = max(
-                    float(nick_confidence),
-                    float(self.session.seat_nick_confidence.get(seat_no, 0.0)),
+                resolved_nick = (
+                    self.trusted_nick_for_seat(seat_no)
+                    if self.nick_identity_production_enabled
+                    else nick_value
                 )
-                seat.nick = nick_value
+                if resolved_nick:
+                    self.session.seat_nicks[seat_no] = resolved_nick
+                    self.session.seat_nick_confidence[seat_no] = max(
+                        float(nick_confidence),
+                        float(self.session.seat_nick_confidence.get(seat_no, 0.0)),
+                    )
+                    seat.nick = resolved_nick
         if stack_value is not None:
             value = float(stack_value)
             if seat.initial_stack is None:
@@ -958,6 +993,12 @@ class StateAwareParserCache:
                         "previously_empty": bool(identity.previously_empty),
                         "pending_nick": identity.pending_nick,
                         "pending_hits": int(identity.pending_hits),
+                        "raw_variants": {
+                            str(variant): dict(evidence)
+                            for variant, evidence in sorted(identity.raw_variants.items())
+                        },
+                        "identity_resolution_source": identity.identity_resolution_source,
+                        "replacement_reason": identity.replacement_reason,
                     }
                     for seat_no, identity in sorted(self.session.seat_identities.items())
                 },
