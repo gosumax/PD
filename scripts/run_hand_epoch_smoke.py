@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 from contextlib import contextmanager
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -23,10 +24,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.event_core import (
     FrameRate,
     FrameSize,
+    SourceIdentity,
+    TableIdentity,
     create_source_identity_from_file,
     create_table_identity,
 )
+from app.models.frame_record import FrameResult
+from app.ocr.ocr_engine import OCREngine
 from app.pipeline.hand_pipeline import HandPipeline
+from app.pipeline.hand_start_snapshot import HandStartSnapshotSettings, SnapshotMode
+from app.poker.seat_timeline_evidence import SeatTimelineMode
+from app.vision.seat_timeline import SeatTimelineVideoExtractor
 from scripts import run_hand_assembly_live_eval as live_eval
 from scripts import run_parallel_chunk_live_eval as chunk_eval
 
@@ -36,7 +44,20 @@ DEFAULT_STEP_SEC = 2.0
 DEFAULT_TOLERANCE_SEC = 1.0
 DEFAULT_SOURCE_KEY = "pokerdom:hand-epoch-smoke:smoke-01"
 DEFAULT_LAYOUT_PROFILE = "pokerdom-8max-1920x1080:manual-roi-v1"
-NON_SEMANTIC_RESULT_KEYS = frozenset({"parsed_at", "parse_duration_ms", "runtime_timing"})
+NON_SEMANTIC_RESULT_KEYS = frozenset({
+    "parsed_at",
+    "parse_duration_ms",
+    "runtime_timing",
+    # Stage 1 attaches this diagnostic-only stream to each hand.  It must not
+    # redefine the frozen production semantic hash used by Stage 0.1.
+    "authoritative_hand_events_shadow",
+    # Seat Timeline diagnostics are additive in SHADOW. APPLY changes the
+    # canonical hash through admitted PRIMARY events, not through audit rows.
+    "seat_timeline_mode",
+    "seat_timeline_candidates",
+    "seat_timeline_report",
+    "seat_timeline_scope",
+})
 
 
 def _json_dump(path: Path, payload: Any) -> None:
@@ -234,6 +255,158 @@ def stable_json_sha256(value: Any) -> str:
             separators=(",", ":"),
         ).encode("utf-8")
     ).hexdigest()
+
+
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(8 * 1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _load_smoke_header(path: Path) -> dict[str, Any]:
+    """Read identity/config preceding the large production payload only."""
+
+    prefix: list[str] = []
+    with path.open("r", encoding="utf-8") as stream:
+        for line in stream:
+            if line.startswith('  "production_result":'):
+                break
+            prefix.append(line)
+        else:
+            raise ValueError(f"production_result key not found in source smoke: {path}")
+    serialized = "".join(prefix).rstrip()
+    if serialized.endswith(","):
+        serialized = serialized[:-1]
+    return json.loads(serialized + "\n}")
+
+
+def _iter_json_array(path: Path) -> Iterable[Any]:
+    """Incrementally decode a top-level JSON array without loading 600 MB twice."""
+
+    decoder = json.JSONDecoder()
+    with path.open("r", encoding="utf-8") as stream:
+        buffer = ""
+        position = 0
+        started = False
+        complete = False
+        while not complete:
+            chunk = stream.read(4 * 1024 * 1024)
+            if chunk:
+                buffer += chunk
+            elif position >= len(buffer):
+                break
+            while True:
+                while position < len(buffer) and buffer[position].isspace():
+                    position += 1
+                if not started:
+                    if position >= len(buffer):
+                        break
+                    if buffer[position] != "[":
+                        raise ValueError(f"cached observations are not a JSON array: {path}")
+                    started = True
+                    position += 1
+                    continue
+                while position < len(buffer) and (
+                    buffer[position].isspace() or buffer[position] == ","
+                ):
+                    position += 1
+                if position < len(buffer) and buffer[position] == "]":
+                    complete = True
+                    position += 1
+                    break
+                if position >= len(buffer):
+                    break
+                try:
+                    value, end = decoder.raw_decode(buffer, position)
+                except json.JSONDecodeError:
+                    if not chunk:
+                        raise
+                    break
+                yield value
+                position = end
+            if position > 8 * 1024 * 1024:
+                buffer = buffer[position:]
+                position = 0
+        if not complete:
+            raise ValueError(f"cached observations JSON array is truncated: {path}")
+
+
+def _load_cached_frame_results(path: Path) -> list[FrameResult]:
+    rows: list[FrameResult] = []
+    previous_ordinal = 0
+    previous_frame = -1
+    for raw in _iter_json_array(path):
+        if not isinstance(raw, Mapping):
+            raise ValueError("cached observation row must be an object")
+        ordinal_raw = raw.get("sample_ordinal")
+        source_frame_raw = raw.get("source_frame_index")
+        ordinal = int(ordinal_raw) if ordinal_raw is not None else 0
+        source_frame = (
+            int(source_frame_raw) if source_frame_raw is not None else -1
+        )
+        if ordinal != previous_ordinal + 1 or source_frame <= previous_frame:
+            raise ValueError(
+                "cached observation ordering is not deterministic: "
+                f"ordinal={ordinal} frame={source_frame}"
+            )
+        frame = FrameResult.model_validate(raw.get("frame_result"))
+        if int(frame.parser_meta.frame_index) != source_frame:
+            raise ValueError(
+                "cached source frame identity mismatch: "
+                f"row={source_frame} frame_result={frame.parser_meta.frame_index}"
+            )
+        rows.append(frame)
+        previous_ordinal = ordinal
+        previous_frame = source_frame
+    if not rows:
+        raise ValueError(f"cached observations are empty: {path}")
+    return rows
+
+
+def _load_serialized_source_identity(
+    raw: Mapping[str, Any],
+) -> tuple[SourceIdentity, str | None]:
+    """Preserve an older artifact id while validating every payload field."""
+
+    serialized = dict(raw)
+    stored_id = str(serialized.pop("source_id", ""))
+    current = SourceIdentity.model_validate(serialized)
+    if not stored_id:
+        return current, None
+    if stored_id == current.source_id:
+        return current, None
+    # `model_construct` bypasses only the cross-version deterministic-id
+    # validator.  All other fields above have already passed the current model,
+    # including nested frame rate/size and portable keys.
+    preserved = SourceIdentity.model_construct(
+        **{
+            **current.__dict__,
+            "source_id": stored_id,
+        }
+    )
+    return preserved, current.source_id
+
+
+def _git_reproducibility_state() -> dict[str, Any]:
+    def capture(*arguments: str) -> str:
+        completed = subprocess.run(
+            ["git", *arguments],
+            cwd=Path(__file__).resolve().parents[1],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return completed.stdout.strip() if completed.returncode == 0 else "UNKNOWN"
+
+    status = capture("status", "--porcelain=v1", "--untracked-files=all")
+    return {
+        "commit": capture("rev-parse", "HEAD"),
+        "branch": capture("branch", "--show-current"),
+        "worktree_dirty": bool(status and status != "UNKNOWN"),
+        "worktree_status_sha256": hashlib.sha256(status.encode("utf-8")).hexdigest(),
+    }
 
 
 @contextmanager
@@ -659,7 +832,17 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Validate shadow HandEpoch boundaries on a real PokerDom video."
     )
-    parser.add_argument("--video", required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--video")
+    source.add_argument(
+        "--replay-observations",
+        help="Cached frame_observations.json; never opens or decodes the video.",
+    )
+    parser.add_argument(
+        "--replay-source-smoke",
+        default="",
+        help="Original smoke JSON providing immutable source/table identity.",
+    )
     parser.add_argument("--ground-truth-json", default="")
     parser.add_argument("--out", default="debug/hand_epoch_smoke_01.json")
     parser.add_argument("--start-sec", type=float, default=0.0)
@@ -695,11 +878,246 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Path selection: auto probes direct first and falls back to an ASCII alias.",
     )
     parser.add_argument("--video-probe-timeout-sec", type=float, default=10.0)
+    parser.add_argument(
+        "--api-hard-off",
+        action="store_true",
+        help="Fail closed unless hand-start snapshot/API mode is explicitly OFF.",
+    )
+    parser.add_argument(
+        "--seat-timeline-mode",
+        choices=[mode.value for mode in SeatTimelineMode],
+        default=SeatTimelineMode.OFF.value,
+        help=(
+            "Temporal nick+stack union scanner: OFF is zero-work; SHADOW emits "
+            "diagnostics only; APPLY admits only BettingRound SUPPORTED actions."
+        ),
+    )
+    parser.add_argument(
+        "--seat-timeline-artifact-dir",
+        default="",
+        help="Optional output directory for extraction.json and evidence crops.",
+    )
     return parser
 
 
-def run(args: argparse.Namespace) -> dict[str, Any]:
+def _run_cached_replay(args: argparse.Namespace) -> dict[str, Any]:
     started = time.perf_counter()
+    if SeatTimelineMode.from_value(args.seat_timeline_mode) is not SeatTimelineMode.OFF:
+        raise ValueError(
+            "cached replay is fail-closed: Seat Timeline SHADOW/APPLY requires "
+            "the original source pixels"
+        )
+    cache_path = Path(args.replay_observations).resolve()
+    if not cache_path.is_file():
+        raise FileNotFoundError(f"cached observations not found: {cache_path}")
+    source_smoke_path = (
+        Path(args.replay_source_smoke).resolve()
+        if args.replay_source_smoke
+        else cache_path.parent.parent / "smoke_03_production.json"
+    )
+    if not source_smoke_path.is_file():
+        raise FileNotFoundError(
+            "cached replay requires --replay-source-smoke with original identity: "
+            f"{source_smoke_path}"
+        )
+    header = _load_smoke_header(source_smoke_path)
+    identity = dict(header.get("identity") or {})
+    raw_source = identity.get("source")
+    if not isinstance(raw_source, Mapping):
+        raise ValueError("source smoke is missing serialized SourceIdentity")
+    source, current_rederived_source_id = _load_serialized_source_identity(
+        raw_source
+    )
+    table = TableIdentity.model_validate(identity.get("table"))
+    if source.source_id != table.source_id:
+        raise ValueError("cached replay source/table identity mismatch")
+
+    hash_started = time.perf_counter()
+    cache_sha256 = _file_sha256(cache_path)
+    source_smoke_sha256 = _file_sha256(source_smoke_path)
+    hash_elapsed = time.perf_counter() - hash_started
+    load_started = time.perf_counter()
+    frame_results = _load_cached_frame_results(cache_path)
+    load_elapsed = time.perf_counter() - load_started
+
+    pipeline = HandPipeline(
+        roi_template_path=str(
+            dict(header.get("pipeline") or {}).get("roi_template")
+            or "roi-template-v2.json"
+        ),
+        debug_mode=False,
+        use_ocr_stub=False,
+        shadow_hand_tracking=True,
+        authoritative_hand_epochs=True,
+        shadow_source_identity=source,
+        shadow_table_identity=table,
+        hand_start_snapshot_settings=HandStartSnapshotSettings(
+            mode=SnapshotMode.OFF
+        ),
+        replay_mode=True,
+    )
+    parse_started = time.perf_counter()
+    production_result = pipeline.parse_hand_from_frame_results(frame_results)
+    parse_elapsed = time.perf_counter() - parse_started
+    snapshot_debug = dict(pipeline.hand_start_snapshot_debug or {})
+    api_totals = dict(snapshot_debug.get("api_totals") or {})
+    if (
+        str(snapshot_debug.get("mode") or "off").lower() != "off"
+        or int(api_totals.get("new_api_requests") or 0) != 0
+        or int(api_totals.get("provider_calls_this_run") or 0) != 0
+    ):
+        raise RuntimeError(
+            "cached replay API guard tripped: snapshot/provider activity detected"
+        )
+
+    fps = float(source.frame_rate.decimal) if source.frame_rate is not None else 20.0
+    shadow = dict(pipeline.shadow_hand_epoch_debug or {})
+    epochs = summarize_epochs(shadow.get("epochs") or [], fps=fps)
+    hand_number_timeline = list(shadow.get("hand_number_timeline") or [])
+    distinct_hand_numbers: list[str] = []
+    for row in hand_number_timeline:
+        number = str(row.get("stable_hand_number") or "").strip()
+        if number and (not distinct_hand_numbers or distinct_hand_numbers[-1] != number):
+            distinct_hand_numbers.append(number)
+    production_payload = production_result.model_dump(mode="json")
+    production_digest = stable_json_sha256(production_payload)
+    production_semantic_digest = stable_json_sha256(
+        semantic_result_projection(production_payload)
+    )
+    production_hand_digest = stable_json_sha256(
+        semantic_result_projection(production_payload.get("hand"))
+    )
+    ground_truth = load_ground_truth(
+        Path(args.ground_truth_json).resolve() if args.ground_truth_json else None
+    )
+    comparison = (
+        compare_starts(epochs, ground_truth, tolerance_sec=float(args.tolerance_sec))
+        if ground_truth is not None
+        else None
+    )
+    total_elapsed = time.perf_counter() - started
+    source_video = dict(header.get("video") or {})
+    source_pipeline = dict(header.get("pipeline") or {})
+    payload = {
+        "schema_version": "hand-epoch-smoke.v1",
+        "result": "UNASSESSED",
+        "video": {
+            **source_video,
+            "video_opened_this_run": False,
+            "video_probed_this_run": False,
+            "frames_decoded_this_run": 0,
+            "pixels_read_this_run": False,
+        },
+        "pipeline": {
+            **source_pipeline,
+            "entrypoint": "HandPipeline.parse_hand_from_frame_results",
+            "frame_extractor": None,
+            "cached_replay": True,
+            "ocr_calls_this_run": 0,
+            "api_hard_off": True,
+            "hand_start_snapshot_mode": "off",
+        },
+        "identity": {
+            "source": source.model_dump(mode="json"),
+            "table": table.model_dump(mode="json"),
+        },
+        "replay": {
+            "schema_version": "frame-observation-replay.v1",
+            "created_at_utc": datetime.now(timezone.utc).isoformat(),
+            "source_smoke_path": str(source_smoke_path),
+            "source_smoke_sha256": source_smoke_sha256,
+            "source_identity_fingerprint": source.content_fingerprint,
+            "source_identity_validation": (
+                "LEGACY_SERIALIZED_ID_PRESERVED"
+                if current_rederived_source_id is not None
+                else "CURRENT_IDENTITY_CONTRACT_VALID"
+            ),
+            "current_contract_rederived_source_id": current_rederived_source_id,
+            "cache_path": str(cache_path),
+            "cache_sha256": cache_sha256,
+            "cache_size_bytes": cache_path.stat().st_size,
+            "cached_frame_count": len(frame_results),
+            "video_io_forbidden": True,
+            "decode_forbidden": True,
+            "pixel_read_forbidden": True,
+            "ocr_forbidden": True,
+            "api_forbidden": True,
+            "api_calls_this_run": 0,
+            "git": _git_reproducibility_state(),
+        },
+        "production_result": {
+            "success": production_result.success,
+            "frames_processed": production_result.frames_processed,
+            "chat_lines_found": production_result.chat_lines_found,
+            "events_extracted": production_result.events_extracted,
+            "warnings": production_result.warnings,
+            "errors": production_result.errors,
+            "sha256": production_digest,
+            "semantic_sha256": production_semantic_digest,
+            "hand_semantic_sha256": production_hand_digest,
+            "contains_shadow_fields": _contains_shadow_key(production_payload),
+            "data": production_payload,
+        },
+        "shadow": compact_shadow_payload(shadow, epochs),
+        "ground_truth": ground_truth,
+        "detected_hand_epochs": epochs,
+        "hand_number": {
+            "distinct_stable_hand_numbers": distinct_hand_numbers,
+            "distinct_count": len(distinct_hand_numbers),
+            "resulting_hand_epochs": len(epochs),
+            "changes": [
+                row for row in hand_number_timeline if row.get("boundary_emitted")
+            ],
+            "timeline": hand_number_timeline,
+        },
+        "comparison": comparison,
+        "performance": {
+            "wall_time_sec": round(total_elapsed, 6),
+            "source_and_cache_hash_sec": round(hash_elapsed, 6),
+            "cache_load_sec": round(load_elapsed, 6),
+            "pipeline_parse_sec": round(parse_elapsed, 6),
+            "extracted_sampled_frames": len(frame_results),
+            "ocr_profile": {"calls": 0, "backend_calls": 0},
+            "hand_start_snapshot": {
+                "mode": "off",
+                "new_api_requests": 0,
+                "provider_calls_this_run": 0,
+            },
+        },
+    }
+    output_path = Path(args.out).resolve()
+    _json_dump(output_path, payload)
+    if args.profile_dir:
+        profile_dir = Path(args.profile_dir).resolve()
+        _atomic_json_dump(profile_dir / "replay_metadata.json", payload["replay"])
+        _atomic_json_dump(
+            profile_dir / "progress.json",
+            {
+                "status": "complete",
+                "stage": "cached_replay",
+                "wall_elapsed_sec": round(total_elapsed, 6),
+                "samples_processed": len(frame_results),
+                "ocr_calls": 0,
+                "api_calls": 0,
+            },
+        )
+    print(json.dumps({
+        "artifact": str(output_path),
+        "mode": "cached_replay",
+        "epochs": len(epochs),
+        "frames": len(frame_results),
+        "semantic_sha256": production_semantic_digest,
+        "api_calls": 0,
+        "wall_time_sec": round(total_elapsed, 3),
+    }, ensure_ascii=False, indent=2))
+    return payload
+
+
+def run(args: argparse.Namespace) -> dict[str, Any]:
+    if args.replay_observations:
+        return _run_cached_replay(args)
+    started = time.perf_counter()
+    seat_timeline_mode = SeatTimelineMode.from_value(args.seat_timeline_mode)
     video_path = Path(args.video).resolve()
     if not video_path.is_file():
         raise FileNotFoundError(f"video not found: {video_path}")
@@ -828,7 +1246,66 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             authoritative_hand_epochs=True,
             shadow_source_identity=source,
             shadow_table_identity=table,
+            hand_start_snapshot_settings=(
+                HandStartSnapshotSettings(mode=SnapshotMode.OFF)
+                if args.api_hard_off
+                else None
+            ),
+            seat_timeline_mode=seat_timeline_mode,
         )
+        seat_timeline_extraction_elapsed = 0.0
+        seat_timeline_extraction: dict[str, Any] = {
+            "schema_version": "seat-timeline-extraction.v1",
+            "mode": seat_timeline_mode.value,
+            "status": "OFF_ZERO_WORK",
+            "candidates": [],
+            "visual_occurrences": [],
+            "metrics": {
+                "frames_decoded": 0,
+                "seat_rois_analyzed": 0,
+                "visual_occurrences": 0,
+                "voluntary_visual_events": 0,
+                "ocr_calls": 0,
+                "detection_time_sec": 0.0,
+            },
+        }
+        seat_timeline_artifact_path: Path | None = None
+        if seat_timeline_mode is not SeatTimelineMode.OFF:
+            seat_artifact_dir = (
+                Path(args.seat_timeline_artifact_dir).resolve()
+                if args.seat_timeline_artifact_dir
+                else output_path.parent / f"{output_path.stem}_seat_timeline"
+            )
+            seat_artifact_dir.mkdir(parents=True, exist_ok=True)
+            seat_timeline_started = time.perf_counter()
+            extractor = SeatTimelineVideoExtractor(
+                OCREngine(use_stub=False),
+                roi_path=manual_roi_path,
+                output_dir=seat_artifact_dir,
+            )
+            seat_timeline_extraction = extractor.extract(
+                decoder_video_path,
+                start_sec=float(args.start_sec),
+                end_sec=float(args.end_sec),
+            )
+            seat_timeline_extraction_elapsed = (
+                time.perf_counter() - seat_timeline_started
+            )
+            seat_timeline_extraction["mode"] = seat_timeline_mode.value
+            seat_timeline_extraction["status"] = "EXTRACTED_FROM_SOURCE_PIXELS"
+            seat_timeline_extraction["source"].update(
+                {
+                    "original_video_path": str(video_path),
+                    "original_video_size_bytes": int(video_path.stat().st_size),
+                    "original_video_sha256": _file_sha256(video_path),
+                    "decoder_video_path": str(Path(decoder_video_path).resolve()),
+                    "decoder_path_mode": selected_video_path_mode,
+                    "audit_labels_used_as_input": False,
+                    "audit_templates_used_as_input": False,
+                }
+            )
+            seat_timeline_artifact_path = seat_artifact_dir / "extraction.json"
+            _json_dump(seat_timeline_artifact_path, seat_timeline_extraction)
         pipeline.frame_parser.ocr_engine.reset_performance_stats()
         pipeline.frame_parser.chat_parser.reset_token_similarity_performance_stats()
         parse_started = time.perf_counter()
@@ -836,6 +1313,9 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             image_paths,
             frame_indices=source_frame_indices,
             progress_callback=checkpoint,
+            seat_timeline_candidates=list(
+                seat_timeline_extraction.get("candidates") or []
+            ),
         )
         parse_elapsed = time.perf_counter() - parse_started
         ocr_performance = pipeline.frame_parser.get_ocr_performance_stats()
@@ -844,6 +1324,20 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             pipeline.frame_parser.chat_parser.get_token_similarity_performance_stats()
         )
         shadow = dict(pipeline.shadow_hand_epoch_debug or {})
+        snapshot_debug = dict(shadow.get("hand_start_snapshot") or {})
+        snapshot_api_totals = dict(snapshot_debug.get("api_totals") or {})
+        api_calls_this_run = int(
+            snapshot_api_totals.get("new_api_requests")
+            or snapshot_api_totals.get("provider_calls_this_run")
+            or 0
+        )
+        if args.api_hard_off and (
+            str(snapshot_debug.get("mode") or "off").lower() != "off"
+            or api_calls_this_run != 0
+        ):
+            raise RuntimeError(
+                "API hard-off guard tripped during video smoke"
+            )
         epochs = summarize_epochs(shadow.get("epochs") or [], fps=fps)
         hand_number_timeline = list(shadow.get("hand_number_timeline") or [])
         distinct_hand_numbers: list[str] = []
@@ -891,6 +1385,12 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                 "sampling_step_sec": float(args.step_sec),
                 "sampling_step_frames": ingest.get("step_frames"),
                 "absolute_source_frame_identity": True,
+                "api_hard_off": bool(args.api_hard_off),
+                "hand_start_snapshot_mode": (
+                    "off" if args.api_hard_off else snapshot_debug.get("mode")
+                ),
+                "api_calls_this_run": api_calls_this_run,
+                "seat_timeline_mode": seat_timeline_mode.value,
             },
             "identity": {
                 "source": source.model_dump(mode="json"),
@@ -921,12 +1421,46 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                 ],
                 "timeline": hand_number_timeline,
             },
+            "seat_timeline": {
+                "mode": seat_timeline_mode.value,
+                "status": seat_timeline_extraction.get("status"),
+                "artifact": (
+                    str(seat_timeline_artifact_path)
+                    if seat_timeline_artifact_path is not None
+                    else None
+                ),
+                "source": dict(seat_timeline_extraction.get("source") or {}),
+                "metrics": dict(seat_timeline_extraction.get("metrics") or {}),
+                "candidate_count": len(
+                    list(seat_timeline_extraction.get("candidates") or [])
+                ),
+                "scope": dict(pipeline.seat_timeline_debug.get("scope") or {}),
+                "per_hand_reports": [
+                    {
+                        "hand_id": hand.get("hand_id"),
+                        "authoritative_epoch_id": hand.get(
+                            "authoritative_epoch_id"
+                        ),
+                        "report": dict(hand.get("seat_timeline_report") or {}),
+                    }
+                    for hand in list(
+                        (production_payload.get("hand") or {}).get(
+                            "assembled_hands"
+                        )
+                        or []
+                    )
+                    if hand.get("seat_timeline_report")
+                ],
+            },
             "comparison": comparison,
             "performance": {
                 "wall_time_sec": round(total_elapsed, 6),
                 "video_probe_sec": round(probe_elapsed, 6),
                 "frame_extraction_sec": round(extraction_elapsed, 6),
                 "pipeline_parse_sec": round(parse_elapsed, 6),
+                "seat_timeline_extraction_sec": round(
+                    seat_timeline_extraction_elapsed, 6
+                ),
                 "video_duration_sec": float(probe["duration_sec"]),
                 "requested_range_duration_sec": float(args.end_sec - args.start_sec),
                 "real_time_factor": round(total_elapsed / float(args.end_sec - args.start_sec), 6),

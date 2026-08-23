@@ -141,6 +141,188 @@ def _semantic(event: Mapping[str, Any]) -> SemanticType:
     return semantic
 
 
+def _event_frame(event: Mapping[str, Any]) -> int | None:
+    source = event.get("source")
+    return _safe_int(event.get("source_frame_index")) or _safe_int(
+        source.get("source_frame_index")
+        if isinstance(source, Mapping)
+        else None
+    )
+
+
+def _event_merge_pos(event: Mapping[str, Any]) -> int | None:
+    source = event.get("source")
+    return _safe_int(event.get("merge_frame_pos")) or _safe_int(
+        source.get("merge_frame_pos") if isinstance(source, Mapping) else None
+    )
+
+
+def _project_primary_expected_actor_trace(
+    hand: MutableMapping[str, Any],
+    *,
+    base_report: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Project PRIMARY's same-pass decisions without replaying betting state."""
+
+    primary_report = dict(hand.get("primary_betting_report") or {})
+    trace = [
+        dict(step)
+        for step in primary_report.get("expected_actor_flow") or []
+        if isinstance(step, Mapping)
+    ]
+    primary_events = [
+        dict(event)
+        for event in hand.get("primary_betting_events") or []
+        if isinstance(event, Mapping)
+    ]
+    report = {
+        **dict(base_report),
+        "version": "expected_actor_v2_same_pass_projection",
+        "authority_mode": "PRIMARY_RECONSTRUCTION_PROJECTION",
+        "state_owner": "PRIMARY_BettingRound",
+        "actor_order_authority": (
+            "BettingRound.next_actor/current_reconstruction_state"
+        ),
+        "late_state_rebuild": False,
+        "computed_before_required_response_resolution": bool(
+            (primary_report.get("expected_actor_contract") or {}).get(
+                "computed_before_required_response_resolution"
+            )
+        ),
+        "events": [],
+        "disabled_reason": primary_report.get("disabled_reason"),
+        "resolved_by_chat": 0,
+        "resolved_by_expected_order_evidence": 0,
+        "contradictions": sum(
+            bool(step.get("actor_conflict")) for step in trace
+        ),
+        "illegal_actor_candidates_rejected": sum(
+            str(step.get("action_disposition") or "") == "CONTRADICTED"
+            for step in trace
+        ),
+        "multiple_roi_ambiguities_resolved": 0,
+    }
+
+    collections = {
+        "preflop": "preflop_events",
+        "flop": "flop_events",
+        "turn": "turn_events",
+        "river": "river_events",
+    }
+    unmatched_primary = set(range(len(primary_events)))
+    for street, collection in collections.items():
+        for event in list(hand.get(collection) or []):
+            if str(event.get("event_type") or "") not in ACTION_EVENTS:
+                continue
+            semantic = _semantic(event).value
+            frame = _event_frame(event)
+            merge_pos = _event_merge_pos(event)
+            candidates: list[int] = []
+            for index in sorted(unmatched_primary):
+                primary = primary_events[index]
+                primary_semantic = str(primary.get("semantic_action") or "")
+                semantic_matches = bool(
+                    primary_semantic == semantic
+                    or (
+                        semantic == SemanticType.ALL_IN.value
+                        and "ALL_IN" in primary_semantic
+                    )
+                )
+                same_boundary = bool(
+                    frame is not None
+                    and frame
+                    in {
+                        _safe_int(primary.get("source_frame_index")),
+                        _safe_int(primary.get("event_source_frame")),
+                        _safe_int(primary.get("confirmation_frame")),
+                    }
+                ) or bool(
+                    merge_pos is not None
+                    and merge_pos == _safe_int(primary.get("merge_frame_pos"))
+                )
+                if (
+                    str(primary.get("street") or "") == street
+                    and semantic_matches
+                    and same_boundary
+                ):
+                    candidates.append(index)
+            matched = primary_events[candidates[0]] if len(candidates) == 1 else None
+            if len(candidates) == 1:
+                unmatched_primary.discard(candidates[0])
+
+            expected_name = (
+                str(matched.get("expected_actor") or "").strip() or None
+                if matched is not None
+                else None
+            )
+            expected_seat = (
+                _safe_int(matched.get("expected_actor_seat"))
+                if matched is not None
+                else None
+            )
+            observed_name = str(event.get("actor") or "").strip() or None
+            actor_is_resolved = bool(
+                event.get("actor_resolved") and not event.get("unresolved_actor")
+            )
+            resolution = "UNRESOLVED"
+            if matched is not None and actor_is_resolved and observed_name == expected_name:
+                resolution = "SUPPORTED"
+                report["resolved_by_chat"] += 1
+            elif (
+                matched is not None
+                and actor_is_resolved
+                and observed_name
+                and expected_name
+                and observed_name != expected_name
+            ):
+                resolution = "CONTRADICTED"
+                report["contradictions"] += 1
+            elif matched is not None and not actor_is_resolved and expected_name:
+                # This is a projection of an already accepted PRIMARY action,
+                # not a late order-based rewrite or a new inference family.
+                event["actor"] = expected_name
+                event["actor_seat"] = expected_seat
+                event["actor_resolved"] = True
+                event["unresolved_actor"] = False
+                event["actor_resolution_mode"] = (
+                    "projected_from_same_pass_primary_expected_actor"
+                )
+                resolution = "DERIVED"
+                report["resolved_by_expected_order_evidence"] += 1
+
+            event["expected_actor"] = expected_name
+            event["expected_actor_seat"] = expected_seat
+            event["actor_confidence_status"] = resolution
+            event["actor_evidence"] = {
+                "authority_mode": report["authority_mode"],
+                "primary_event_id": (
+                    matched.get("primary_event_id")
+                    if matched is not None
+                    else None
+                ),
+                "matched_same_physical_boundary": bool(matched is not None),
+                "late_state_rebuild": False,
+            }
+            report["events"].append(
+                {
+                    "street": street,
+                    "timestamp": (event.get("source") or {}).get("timestamp"),
+                    "event_type": event.get("event_type"),
+                    "expected_actor_seat": expected_seat,
+                    "expected_actor": expected_name,
+                    "resolved_actor_seat": event.get("actor_seat"),
+                    "resolved_actor": event.get("actor"),
+                    "status": resolution,
+                    "evidence": dict(event["actor_evidence"]),
+                }
+            )
+
+    report["same_pass_transition_trace"] = trace
+    report["final_state"] = dict(primary_report.get("final_state") or {})
+    hand["expected_actor_report"] = report
+    return report
+
+
 def apply_expected_actor_engine(
     hand: MutableMapping[str, Any],
     *,
@@ -175,6 +357,11 @@ def apply_expected_actor_engine(
         "events": [],
         "disabled_reason": None,
     }
+    primary_report = hand.get("primary_betting_report")
+    if isinstance(primary_report, Mapping) and isinstance(
+        primary_report.get("expected_actor_contract"), Mapping
+    ):
+        return _project_primary_expected_actor_trace(hand, base_report=report)
     if len(active_seats) < 2 or bb_seat is None or button_seat is None:
         report["disabled_reason"] = "position_basis_missing"
         hand["expected_actor_report"] = report

@@ -8,16 +8,21 @@ import pytest
 
 from app.poker.rules.adapter import validate_authoritative_hand
 from app.poker.rules.engine import RulesConfig, ShadowNLHERulesEngine
-from app.poker.rules.models import RuleAction, RuleEvent, RuleReason, RulesStatus
+from app.poker.rules.models import HandPhase, RuleAction, RuleEvent, RuleReason, RulesStatus
 
 
 def engine(*, stacks=None, ordered=False, players=("A", "B", "C"), bb=100):
     order = tuple(players)
+    starting_stacks = (
+        dict(stacks)
+        if stacks is not None
+        else {name: 10**9 for name in order}
+    )
     return ShadowNLHERulesEngine(RulesConfig(
         epoch_id="epoch-test",
         players=order,
         seat_by_player={name: index + 1 for index, name in enumerate(order)},
-        starting_stacks=dict(stacks or {}),
+        starting_stacks=starting_stacks,
         big_blind=bb,
         action_order_by_street={street: order for street in ("preflop", "flop", "turn", "river")},
         order_authoritative_by_street={street: ordered for street in ("preflop", "flop", "turn", "river")},
@@ -373,3 +378,263 @@ def test_next_minimum_raise_uses_last_full_increment_not_current_target():
     row = m.apply(ev(2, RuleAction.RAISE_TO, "B", target=1300))
     assert row.last_full_raise_increment == 800
     assert row.min_full_raise == 2100
+
+
+def test_adapter_projects_only_authoritative_forced_bet_semantics_and_keeps_raw_diagnostic():
+    hand = {
+        "authoritative_epoch_id": "epoch-forced-boundary",
+        "seat_map": {1: "A", 2: "B"},
+        "active_players_at_hand_start": ["A", "B"],
+        "starting_stacks": {"A": 1000, "B": 1000},
+        "blinds": {"small_blind": 50, "big_blind": 100},
+        "forced_bets": [
+            {
+                "event_type": "posts_small_blind", "actor": "A", "actor_seat": 1,
+                "actor_resolved": True, "amount": 50, "inferred": True,
+                "inferred_reason": "authoritative_anchor",
+            },
+            {
+                "event_type": "posts_small_blind", "actor": None, "actor_seat": None,
+                "actor_resolved": False, "unresolved_actor": "noise", "amount": 50,
+                "source": {"raw_line": "@ A posts small blind 50", "occurrence_id": "raw-sb"},
+            },
+            {"event_type": "posts_big_blind", "actor": "B", "actor_seat": 2, "amount": 100},
+        ],
+        "primary_betting_events": [], "uncalled_bet_returned_events": [],
+    }
+
+    first = validate_authoritative_hand(hand)
+    second = validate_authoritative_hand(hand)
+    forced_events = [row for row in first["events"] if row["action"] in {"SMALL_BLIND", "BIG_BLIND"}]
+    diagnostics = first["adapter"]["forced_bet_projection_diagnostics"]
+
+    assert first == second
+    assert len(forced_events) == 2
+    assert forced_events[0]["actor"] == "A"
+    assert forced_events[0]["event_id"].startswith("forced:logical:")
+    rejected = [row for row in diagnostics if not row["projected_to_rules"]]
+    assert len(rejected) == 1
+    assert rejected[0]["rules_adapter_classification"] == "CANONICAL_START_REJECTED_FORCED_BET_OBSERVATION"
+    assert rejected[0]["source_occurrence_id"] == "raw-sb"
+
+
+def test_adapter_keeps_distinct_or_contradictory_forced_bet_claims_visible():
+    hand = {
+        "authoritative_epoch_id": "epoch-forced-contradiction",
+        "seat_map": {1: "A", 2: "B", 3: "C"},
+        "active_players_at_hand_start": ["A", "B", "C"],
+        "starting_stacks": {"A": 1000, "B": 1000, "C": 1000},
+        "blinds": {"small_blind": 50, "big_blind": 100},
+        "forced_bets": [
+            {"event_type": "posts_small_blind", "actor": "A", "actor_seat": 1, "amount": 50},
+            {"event_type": "posts_big_blind", "actor": "B", "actor_seat": 2, "amount": 100},
+            {"event_type": "posts_big_blind", "actor": "B", "actor_seat": 2, "amount": 120},
+            {"event_type": "posts_big_blind", "actor": "C", "actor_seat": 3, "amount": 100},
+        ],
+        "primary_betting_events": [], "uncalled_bet_returned_events": [],
+    }
+
+    report = validate_authoritative_hand(hand)
+    big_blinds = [row for row in report["events"] if row["action"] == "BIG_BLIND"]
+
+    assert [(row["actor"], row["amount"]) for row in big_blinds] == [
+        ("C", 100),
+    ]
+    diagnostics = report["adapter"]["forced_bet_projection_diagnostics"]
+    rejected = [row for row in diagnostics if row["actor"] == "B"]
+    assert [row["amount"] for row in rejected] == [100, 120]
+    assert all(row["projected_to_rules"] is False for row in rejected)
+    assert report["adapter"]["non_authoritative_forced_bet_count"] == 2
+
+
+@pytest.mark.parametrize(
+    ("action", "amount", "target"),
+    [
+        (RuleAction.BET, 100, None),
+        (RuleAction.BET_ALL_IN, 100, None),
+    ],
+)
+def test_unknown_stack_bet_cap_is_unresolved_but_structural_state_advances(action, amount, target):
+    m = flop_model(stacks={"A": None, "B": 1000, "C": 1000})
+    row = m.apply(ev(1, action, "A", amount=amount, target=target))
+
+    assert row.status is RulesStatus.UNRESOLVED
+    assert row.reason_code is RuleReason.UNRESOLVED_STACK
+    assert row.details["structural_legality"] == "RULES_LEGAL"
+    assert row.details["numeric_stack_cap_legality"] == "RULES_UNRESOLVED"
+    assert row.details["state_advanced_from_authoritative_event"] is True
+    assert m.current_target == 100
+    if action is RuleAction.BET_ALL_IN:
+        assert m.players["A"].all_in is True
+
+
+def test_unknown_stack_call_cap_is_unresolved_and_can_structurally_close_round():
+    m = flop_model(players=("A", "B"), stacks={"A": 1000, "B": None})
+    assert m.apply(ev(1, RuleAction.BET, "A", 100)).status is RulesStatus.LEGAL
+    row = m.apply(ev(2, RuleAction.CALL, "B", 100))
+
+    assert row.status is RulesStatus.UNRESOLVED
+    assert row.reason_code is RuleReason.UNRESOLVED_STACK
+    assert row.street_closed_after is True
+    assert m.players["B"].street_contribution == 100
+
+
+def test_unknown_stack_raise_cap_is_unresolved_after_structural_min_raise_validation():
+    m = flop_model(stacks={"A": 1000, "B": None, "C": 1000})
+    m.apply(ev(1, RuleAction.BET, "A", 100))
+    row = m.apply(ev(2, RuleAction.RAISE_TO, "B", target=200))
+
+    assert row.status is RulesStatus.UNRESOLVED
+    assert row.reason_code is RuleReason.UNRESOLVED_STACK
+    assert row.details["structural_reason_code"] == "LEGAL_FULL_RAISE"
+    assert m.current_target == 200
+
+
+def test_unknown_stack_short_all_in_is_unresolved_and_does_not_become_full_raise():
+    m = flop_model(stacks={"A": 1000, "B": None, "C": 1000})
+    m.apply(ev(1, RuleAction.BET, "A", 100))
+    row = m.apply(ev(2, RuleAction.RAISE_TO_ALL_IN, "B", target=150))
+
+    assert row.status is RulesStatus.UNRESOLVED
+    assert row.reason_code is RuleReason.UNRESOLVED_STACK
+    assert row.details["structural_reason_code"] == "LEGAL_SHORT_ALL_IN_RAISE"
+    assert m.last_full_raise_increment == 100
+    assert m.players["B"].all_in is True
+
+
+def test_unknown_stack_forced_bet_is_structurally_applied_but_cap_unresolved():
+    m = engine(stacks={"A": None, "B": 1000, "C": 1000})
+    row = m.apply(ev(1, RuleAction.SMALL_BLIND, "A", 50, street="preflop"))
+
+    assert row.status is RulesStatus.UNRESOLVED
+    assert row.reason_code is RuleReason.UNRESOLVED_STACK
+    assert row.details["structural_legality"] == "RULES_LEGAL"
+    assert m.players["A"].street_contribution == 50
+
+
+def test_uncalled_return_does_not_require_remaining_stack_knowledge():
+    m = flop_model(players=("A", "B"), stacks={"A": None, "B": 100})
+    assert m.apply(ev(1, RuleAction.BET, "A", 300)).status is RulesStatus.UNRESOLVED
+    assert m.apply(ev(2, RuleAction.CALL_ALL_IN, "B", 100)).status is RulesStatus.LEGAL
+    row = m.apply(ev(3, RuleAction.RETURN, "A", 200))
+
+    assert row.status is RulesStatus.LEGAL
+    assert row.reason_code is RuleReason.LEGAL_UNCALLED_RETURN
+    assert m.players["A"].street_contribution == 100
+
+
+def test_fold_and_check_do_not_require_stack_cap_evidence():
+    check_model = flop_model(players=("A", "B"), stacks={"A": None, "B": None})
+    check = check_model.apply(ev(1, RuleAction.CHECK, "A"))
+    fold_model = flop_model(players=("A", "B"), stacks={"A": None, "B": None})
+    fold = fold_model.apply(ev(1, RuleAction.FOLD, "A"))
+
+    assert check.status is RulesStatus.LEGAL
+    assert check.details["numeric_stack_cap_legality"] == "NOT_REQUIRED"
+    assert fold.status is RulesStatus.LEGAL
+    assert fold.details["numeric_stack_cap_legality"] == "NOT_REQUIRED"
+
+
+def test_out_of_order_direct_action_is_diagnostic_and_does_not_mutate_state():
+    m = flop_model(ordered=True)
+    before_pending = set(m.pending_responders)
+
+    row = m.apply(ev(1, RuleAction.BET, "B", 100))
+
+    assert row.reason_code is RuleReason.UNRESOLVED_ORDER_GAP
+    assert row.details["state_advanced_from_authoritative_event"] is False
+    assert m.current_target == 0
+    assert m.players["B"].total_contribution == 0
+    assert m.pending_responders == before_pending
+
+
+def test_sitting_out_player_remains_live_and_uses_canonical_auto_actions():
+    config = RulesConfig(
+        epoch_id="sitout",
+        players=("A", "B", "C"),
+        seat_by_player={"A": 1, "B": 2, "C": 3},
+        starting_stacks={"A": 1000, "B": None, "C": 1000},
+        big_blind=100,
+        action_order_by_street={street: ("A", "B", "C") for street in ("preflop", "flop", "turn", "river")},
+        order_authoritative_by_street={street: True for street in ("preflop", "flop", "turn", "river")},
+        sitting_out_players=("B",),
+    )
+    m = ShadowNLHERulesEngine(config)
+
+    assert m.live_players == {"A", "B", "C"}
+    assert m.eligible_players == {"A", "C"}
+    assert m._expected_actor() == "A"
+    assert m.apply(ev(1, RuleAction.CHECK, "A", street="preflop")).status is RulesStatus.LEGAL
+    automatic = m.apply(RuleEvent(
+        event_id="e2", order=2, action=RuleAction.CHECK, actor="B",
+        street="preflop", source={"automatic": True, "seat_state": "SITOUT"},
+    ))
+    assert automatic.status is RulesStatus.LEGAL
+    assert automatic.reason_code is RuleReason.LEGAL_CHECK
+    assert automatic.details["numeric_stack_cap_legality"] == "NOT_REQUIRED"
+
+
+def test_side_pot_projection_uses_contribution_caps_and_showdown_eligibility():
+    m = flop_model(
+        players=("A", "B", "C"),
+        stacks={"A": 1000, "B": 300, "C": 100},
+    )
+    m.apply(ev(1, RuleAction.BET, "A", 300))
+    m.apply(ev(2, RuleAction.CALL_ALL_IN, "B", 300))
+    m.apply(ev(3, RuleAction.CALL_ALL_IN, "C", 100))
+
+    report = m.final_report()
+
+    assert [(pot["pot_type"], pot["amount"]) for pot in report["pot_projection"]] == [
+        ("MAIN_POT", 300),
+        ("SIDE_POT_1", 400),
+    ]
+    assert report["pot_projection"][0]["eligible_winners"] == ["A", "B", "C"]
+    assert report["pot_projection"][1]["eligible_winners"] == ["A", "B"]
+    assert report["total_pot_projected"] == 700
+    assert report["state_invariants_status"] == "INVARIANTS_VALID"
+
+
+def test_final_state_exposes_phase_owed_reopening_and_expected_actor():
+    m = flop_model(players=("A", "B"), stacks={"A": 1000, "B": 1000})
+    m.phase = HandPhase.FLOP
+    m.phase_history = [HandPhase.INIT.value, HandPhase.PREFLOP.value, HandPhase.FLOP.value]
+    m.apply(ev(1, RuleAction.BET, "A", 100))
+
+    state = m.final_report()["final_shadow_state"]
+
+    assert state["phase"] == "FLOP"
+    assert state["phase_history"] == ["INIT", "PREFLOP", "FLOP"]
+    assert state["expected_actor"] == "B"
+    assert state["players"]["B"]["action_owed"] is True
+    assert state["players"]["B"]["amount_to_call"] == 100
+    assert state["players"]["B"]["reopening_eligible"] is True
+    assert state["players"]["A"]["acted_since_last_full_raise"] is True
+
+
+def test_adapter_keeps_normalized_sitout_as_occupied_automatic_responder():
+    hand = {
+        "authoritative_epoch_id": "epoch-sitout",
+        "seat_map": {1: "A", 2: "B", 3: "C"},
+        "active_players_at_hand_start": ["A", "B", "C"],
+        "starting_stacks": {"A": 1000, "C": 1000},
+        "starting_stack_normalization": {
+            "seats": {2: {"seat_state": "SITOUT"}},
+        },
+        "blinds": {"small_blind": 50, "big_blind": 100},
+        "button_seat": 3,
+        "forced_bets": [],
+        "primary_betting_events": [],
+        "uncalled_bet_returned_events": [],
+    }
+
+    report = validate_authoritative_hand(hand)
+
+    assert report["adapter"]["sitting_out_players"] == ["B"]
+    player = report["final_shadow_state"]["players"]["B"]
+    assert player["sitting_out"] is True
+    assert player["active"] is True
+    assert player["occupied"] is True
+    assert player["live"] is True
+    assert player["seat_state"] == "SITOUT"
+    assert player["action_owed"] is False

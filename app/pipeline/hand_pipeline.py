@@ -18,6 +18,8 @@ from app.models.frame_record import FrameResult
 from app.models.hand_record import HandRecord, HandParsingResult
 from app.event_core import (
     HandEvidence,
+    HandEpochAuthorityMode,
+    HandEpochAuthorityStatus,
     HandTracker,
     MessageOccurrence,
     MessageOccurrenceBuilder,
@@ -42,6 +44,7 @@ from app.pipeline.hand_start_snapshot import (
     OpenAIHandStartSnapshotProvider,
     SnapshotMode,
 )
+from app.poker.seat_timeline_evidence import SeatTimelineMode
 from app.roi.roi_registry import load_roi_template
 
 
@@ -62,22 +65,82 @@ class HandPipeline:
         use_ocr_stub: bool = False,
         shadow_hand_tracking: bool = False,
         authoritative_hand_epochs: bool = False,
+        hand_epoch_mode: HandEpochAuthorityMode | str | None = None,
         shadow_source_identity: SourceIdentity | None = None,
         shadow_table_identity: TableIdentity | None = None,
         hand_start_snapshot_settings: HandStartSnapshotSettings | None = None,
         hand_start_snapshot_provider: HandStartSnapshotProvider | None = None,
+        replay_mode: bool = False,
+        seat_timeline_mode: SeatTimelineMode | str | None = None,
     ):
         self.roi_template_path = roi_template_path
         self.debug_mode = debug_mode
         self.debug_output_dir = debug_output_dir
-        self.shadow_hand_tracking = bool(shadow_hand_tracking)
-        self.authoritative_hand_epochs = bool(authoritative_hand_epochs)
+        if hand_epoch_mode is None:
+            self.hand_epoch_mode = (
+                HandEpochAuthorityMode.AUTHORITATIVE_HANDEPOCH
+                if authoritative_hand_epochs
+                else HandEpochAuthorityMode.SHADOW
+                if shadow_hand_tracking
+                else HandEpochAuthorityMode.OFF
+            )
+        else:
+            self.hand_epoch_mode = (
+                hand_epoch_mode
+                if isinstance(hand_epoch_mode, HandEpochAuthorityMode)
+                else HandEpochAuthorityMode(str(hand_epoch_mode).strip().upper())
+            )
+            if authoritative_hand_epochs and (
+                self.hand_epoch_mode
+                is not HandEpochAuthorityMode.AUTHORITATIVE_HANDEPOCH
+            ):
+                raise ValueError(
+                    "authoritative_hand_epochs conflicts with hand_epoch_mode"
+                )
+            if shadow_hand_tracking and self.hand_epoch_mode is HandEpochAuthorityMode.OFF:
+                raise ValueError("shadow_hand_tracking conflicts with hand_epoch_mode=OFF")
+        self.shadow_hand_tracking = self.hand_epoch_mode in {
+            HandEpochAuthorityMode.SHADOW,
+            HandEpochAuthorityMode.AUTHORITATIVE_HANDEPOCH,
+        }
+        self.authoritative_hand_epochs = (
+            self.hand_epoch_mode
+            is HandEpochAuthorityMode.AUTHORITATIVE_HANDEPOCH
+        )
         self.shadow_source_identity = shadow_source_identity
         self.shadow_table_identity = shadow_table_identity
         self.shadow_hand_epoch_debug: dict[str, Any] | None = None
+        self.replay_mode = bool(replay_mode)
+        self.seat_timeline_mode = (
+            SeatTimelineMode.from_env()
+            if seat_timeline_mode is None
+            else seat_timeline_mode
+            if isinstance(seat_timeline_mode, SeatTimelineMode)
+            else SeatTimelineMode.from_value(seat_timeline_mode)
+        )
+        self.seat_timeline_debug: dict[str, Any] = {
+            "mode": self.seat_timeline_mode.value,
+            "input_candidates": 0,
+        }
+        if self.replay_mode and self.seat_timeline_mode is not SeatTimelineMode.OFF:
+            raise ValueError(
+                "cached replay is fail-closed: seat timeline mode must be OFF "
+                "because source pixels are unavailable"
+            )
         self.hand_start_snapshot_settings = (
             hand_start_snapshot_settings or HandStartSnapshotSettings.from_env()
         )
+        if (
+            self.replay_mode
+            and self.hand_start_snapshot_settings.mode is not SnapshotMode.OFF
+        ):
+            raise ValueError(
+                "cached replay is fail-closed: hand-start snapshot mode must be OFF"
+            )
+        if self.replay_mode and hand_start_snapshot_provider is not None:
+            raise ValueError(
+                "cached replay is fail-closed: an API snapshot provider is forbidden"
+            )
         self.hand_start_snapshot_provider = hand_start_snapshot_provider
         self.hand_start_snapshot_debug: dict[str, Any] = {
             "mode": self.hand_start_snapshot_settings.mode.value,
@@ -113,6 +176,9 @@ class HandPipeline:
         image_paths: List[str],
         frame_indices: Optional[List[int]] = None,
         progress_callback: Optional[Callable[[dict[str, Any]], None]] = None,
+        *,
+        _cached_frame_results: Optional[List[FrameResult]] = None,
+        seat_timeline_candidates: Optional[List[Mapping[str, Any]]] = None,
     ) -> HandParsingResult:
         """Parse a hand from one or more frame images.
         
@@ -124,8 +190,21 @@ class HandPipeline:
             HandParsingResult with the parsed hand or errors
         """
         result = HandParsingResult()
+        effective_seat_timeline_candidates = (
+            list(seat_timeline_candidates or [])
+            if self.seat_timeline_mode is not SeatTimelineMode.OFF
+            else []
+        )
+        self.seat_timeline_debug = {
+            "mode": self.seat_timeline_mode.value,
+            "input_candidates": len(effective_seat_timeline_candidates),
+        }
         
-        if not image_paths:
+        if self.replay_mode and _cached_frame_results is None:
+            raise RuntimeError(
+                "cached replay mode forbids image parsing; use parse_hand_from_frame_results"
+            )
+        if not image_paths and not _cached_frame_results:
             result.errors.append("No image paths provided")
             result.success = False
             return result
@@ -138,15 +217,31 @@ class HandPipeline:
         ocr_cursor_getter = getattr(self.frame_parser.ocr_engine, "performance_profile_cursor", None)
         ocr_rows_getter = getattr(self.frame_parser.ocr_engine, "performance_rows_since", None)
         ocr_cursor = int(ocr_cursor_getter()) if callable(ocr_cursor_getter) else 0
-        for i, image_path in enumerate(image_paths):
+        replay_rows = list(_cached_frame_results or [])
+        input_count = len(replay_rows) if replay_rows else len(image_paths)
+        for i in range(input_count):
+            image_path = (
+                image_paths[i]
+                if i < len(image_paths)
+                else f"cached-frame-{i}.json"
+            )
             frame_index = frame_indices[i] if frame_indices and i < len(frame_indices) else i
             frame_started = time.perf_counter()
             frame_result: Optional[FrameResult] = None
             try:
-                frame_result = self.frame_parser.parse(
-                    image_path=image_path,
-                    frame_index=frame_index
-                )
+                if replay_rows:
+                    frame_result = replay_rows[i].model_copy(deep=True)
+                    cached_index = int(frame_result.parser_meta.frame_index)
+                    if cached_index != int(frame_index):
+                        raise ValueError(
+                            "cached frame identity mismatch: "
+                            f"row={i} cached={cached_index} requested={frame_index}"
+                        )
+                else:
+                    frame_result = self.frame_parser.parse(
+                        image_path=image_path,
+                        frame_index=frame_index
+                    )
                 frame_results.append(frame_result)
                 result.frames_processed += 1
                 
@@ -171,7 +266,7 @@ class HandPipeline:
                         progress_callback({
                             "stage": "frame",
                             "sample_ordinal": i + 1,
-                            "samples_total": len(image_paths),
+                            "samples_total": input_count,
                             "source_frame_index": int(frame_index),
                             "image_path": image_path,
                             "elapsed_sec": time.perf_counter() - frame_started,
@@ -190,11 +285,22 @@ class HandPipeline:
                         # Observability must never alter parsing semantics.
                         pass
         
-        # HandEpoch membership is computed before assembly.  When available it is
-        # authoritative for event-to-hand ownership; tracking failure retains the
-        # assembler's legacy implicit-hand behavior.
+        # HandEpoch membership is computed before assembly.  AUTHORITATIVE mode
+        # fails closed: tracker failure/no unambiguous epoch is published as an
+        # explicit boundary result and never promotes legacy segmentation.
         shadow_started = time.perf_counter()
         authoritative_epochs: list[dict[str, Any]] = []
+        boundary_authority_ready = not self.authoritative_hand_epochs
+        boundary_authority: dict[str, Any] = {
+            "schema_version": "hand-epoch-authority.v1",
+            "mode": self.hand_epoch_mode.value,
+            "status": HandEpochAuthorityStatus.LEGACY_DIAGNOSTIC.value,
+            "authoritative_epochs_total": 0,
+            "boundary_resolved": 0,
+            "boundary_unresolved": 0,
+            "legacy_fallback_attempted": 0,
+            "legacy_fallback_promoted_to_authority": 0,
+        }
         if self.shadow_hand_tracking and frame_results:
             try:
                 shadow_payload = self._run_shadow_hand_tracking(
@@ -202,6 +308,41 @@ class HandPipeline:
                     seat_map=self.aggregator._build_seat_map(frame_results),
                 )
                 authoritative_epochs = list(shadow_payload.get("epochs") or [])
+                ambiguous_epochs = [
+                    row
+                    for row in authoritative_epochs
+                    if str(row.get("status") or "").strip().lower() == "ambiguous"
+                    or not str(row.get("epoch_id") or "").strip()
+                    or dict(row.get("start_boundary") or {}).get(
+                        "absolute_frame_index"
+                    )
+                    is None
+                ]
+                if self.authoritative_hand_epochs:
+                    boundary_authority["authoritative_epochs_total"] = len(
+                        authoritative_epochs
+                    )
+                    boundary_authority["ambiguous_epochs"] = len(ambiguous_epochs)
+                    if authoritative_epochs and not ambiguous_epochs:
+                        boundary_authority_ready = True
+                        boundary_authority["status"] = (
+                            HandEpochAuthorityStatus.AUTHORITATIVE_HANDEPOCH.value
+                        )
+                        boundary_authority["boundary_resolved"] = len(
+                            authoritative_epochs
+                        )
+                    else:
+                        boundary_authority["status"] = (
+                            HandEpochAuthorityStatus.BOUNDARY_UNRESOLVED.value
+                        )
+                        boundary_authority["boundary_unresolved"] = max(
+                            1, len(ambiguous_epochs)
+                        )
+                        boundary_authority["reason"] = (
+                            "ambiguous_hand_epoch"
+                            if ambiguous_epochs
+                            else "no_authoritative_hand_epoch"
+                        )
             except Exception as exc:
                 self.shadow_hand_epoch_debug = {
                     "enabled": True,
@@ -209,6 +350,25 @@ class HandPipeline:
                     "error_type": type(exc).__name__,
                     "error": str(exc),
                 }
+                if self.authoritative_hand_epochs:
+                    boundary_authority["status"] = (
+                        HandEpochAuthorityStatus.BOUNDARY_UNRESOLVED.value
+                    )
+                    boundary_authority["boundary_unresolved"] = 1
+                    boundary_authority["reason"] = "hand_tracker_failure"
+                    boundary_authority["error_type"] = type(exc).__name__
+        if self.authoritative_hand_epochs and not frame_results:
+            boundary_authority["status"] = (
+                HandEpochAuthorityStatus.BOUNDARY_UNRESOLVED.value
+            )
+            boundary_authority["boundary_unresolved"] = 1
+            boundary_authority["reason"] = "no_frame_evidence"
+        if self.authoritative_hand_epochs:
+            result.boundary_authority = dict(boundary_authority)
+            if not boundary_authority_ready:
+                result.errors.append(
+                    "BOUNDARY_UNRESOLVED: authoritative HandEpoch membership unavailable"
+                )
         shadow_elapsed = time.perf_counter() - shadow_started
 
         # Additive, once-per-authoritative-epoch remote snapshot layer. It runs
@@ -221,6 +381,7 @@ class HandPipeline:
         if (
             self.hand_start_snapshot_settings.mode is not SnapshotMode.OFF
             and authoritative_epochs
+            and boundary_authority_ready
             and self.shadow_source_identity is not None
             and self.shadow_table_identity is not None
         ):
@@ -357,8 +518,17 @@ class HandPipeline:
 
         # Aggregate results after authoritative membership is available.
         aggregate_started = time.perf_counter()
-        if frame_results and first_hand_initialization_ready:
+        if (
+            frame_results
+            and first_hand_initialization_ready
+            and boundary_authority_ready
+        ):
             try:
+                epoch_production_values = (
+                    snapshot_manager.epoch_production_values()
+                    if snapshot_manager is not None
+                    else None
+                )
                 hand_record = self.aggregator.aggregate_frames(
                     frame_results,
                     authoritative_epochs=(
@@ -366,18 +536,45 @@ class HandPipeline:
                         if self.authoritative_hand_epochs
                         else None
                     ),
-                    epoch_production_values=(
-                        snapshot_manager.epoch_production_values()
-                        if snapshot_manager is not None else None
+                    epoch_production_values=epoch_production_values,
+                    seat_timeline_candidates=effective_seat_timeline_candidates,
+                    seat_timeline_mode=self.seat_timeline_mode,
+                    seat_timeline_source_fps=getattr(
+                        self.frame_parser, "source_fps", None
+                    ),
+                    hand_epoch_mode=(
+                        self.hand_epoch_mode
+                        if self.authoritative_hand_epochs
+                        else HandEpochAuthorityMode.OFF
                     ),
                 )
                 result.hand = hand_record
+                self.seat_timeline_debug["scope"] = dict(
+                    hand_record.hand_assembly_report.get("seat_timeline_scope") or {}
+                )
                 if snapshot_manager is not None:
                     snapshot_manager.apply_to_hand_record(hand_record)
+                if self.authoritative_hand_epochs:
+                    membership = dict(
+                        hand_record.hand_assembly_report.get(
+                            "hand_epoch_membership"
+                        )
+                        or {}
+                    )
+                    boundary_authority["events_resolved"] = int(
+                        membership.get("events_resolved") or 0
+                    )
+                    boundary_authority["events_boundary_unresolved"] = int(
+                        membership.get("events_boundary_unresolved") or 0
+                    )
+                    boundary_authority["conflicting_memberships"] = int(
+                        membership.get("conflicting_memberships") or 0
+                    )
+                    result.boundary_authority = dict(boundary_authority)
             except Exception as e:
                 result.errors.append(f"Failed to aggregate frames: {str(e)}")
                 result.success = False
-        elif frame_results:
+        elif frame_results and boundary_authority_ready:
             result.errors.append(
                 "Authoritative assembly gated: first-hand snapshot resolution is not terminal"
             )
@@ -406,7 +603,9 @@ class HandPipeline:
                 pass
         
         # Check success criteria
-        if result.hand and result.events_extracted > 0:
+        if self.authoritative_hand_epochs and not boundary_authority_ready:
+            result.success = False
+        elif result.hand and result.events_extracted > 0:
             result.success = True
         elif result.hand and result.frames_processed > 0:
             result.warnings.append("No chat events extracted, but frames were processed")
@@ -416,6 +615,42 @@ class HandPipeline:
             result.errors.append("No hand data could be extracted")
         
         return result
+
+    def parse_hand_from_frame_results(
+        self,
+        frame_results: List[FrameResult],
+        *,
+        progress_callback: Optional[Callable[[dict[str, Any]], None]] = None,
+    ) -> HandParsingResult:
+        """Replay cached observations through the normal downstream pipeline.
+
+        No image path is opened and ``FrameParser.parse`` is never invoked.
+        Replay mode is mandatory so API snapshot settings are checked before
+        any downstream work begins.
+        """
+
+        if not self.replay_mode:
+            raise RuntimeError(
+                "parse_hand_from_frame_results requires HandPipeline(replay_mode=True)"
+            )
+        validated = [
+            row
+            if isinstance(row, FrameResult)
+            else FrameResult.model_validate(row)
+            for row in frame_results
+        ]
+        frame_indices = [
+            int(row.parser_meta.frame_index) for row in validated
+        ]
+        placeholders = [
+            f"cached-frame-{frame_index}.json" for frame_index in frame_indices
+        ]
+        return self.parse_hand(
+            placeholders,
+            frame_indices=frame_indices,
+            progress_callback=progress_callback,
+            _cached_frame_results=validated,
+        )
 
     def _run_shadow_hand_tracking(
         self,

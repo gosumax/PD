@@ -171,6 +171,9 @@ class HandRecord(BaseModel):
     hand_timeline: Dict[str, Any] = Field(default_factory=dict)
     assembled_hands: List[Dict[str, Any]] = Field(default_factory=list)
     hand_assembly_report: Dict[str, Any] = Field(default_factory=dict)
+    complete_hand_report: Dict[str, Any] = Field(default_factory=dict)
+    hand_histories: List[str] = Field(default_factory=list)
+    human_readable_hand_history: str = ""
     
     # Board
     board: List[str] = Field(default_factory=list)
@@ -211,6 +214,7 @@ class HandParsingResult(BaseModel):
     hand: Optional[HandRecord] = None
     errors: List[str] = Field(default_factory=list)
     warnings: List[str] = Field(default_factory=list)
+    boundary_authority: Dict[str, Any] = Field(default_factory=dict)
     frames_processed: int = 0
     chat_lines_found: int = 0
     events_extracted: int = 0

@@ -22,6 +22,7 @@ SUPPORTED_ZONE_NAMES = (
     "action_label",
     "bet_amount_bb",
     "action_bet",
+    "cards_shown",
     "showdown_status",
     "showdown_info_bar",
 )

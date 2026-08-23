@@ -26,6 +26,22 @@ HAND_EPOCH_IDENTITY_VERSION = "hand-epoch-identity.v1"
 BoundaryConfidence = InferenceEventStatus
 
 
+class HandEpochAuthorityMode(str, Enum):
+    """Production authority selected for event-to-hand membership."""
+
+    OFF = "OFF"
+    SHADOW = "SHADOW"
+    AUTHORITATIVE_HANDEPOCH = "AUTHORITATIVE_HANDEPOCH"
+
+
+class HandEpochAuthorityStatus(str, Enum):
+    """Explicit provenance/status published by the boundary authority layer."""
+
+    AUTHORITATIVE_HANDEPOCH = "AUTHORITATIVE_HANDEPOCH"
+    BOUNDARY_UNRESOLVED = "BOUNDARY_UNRESOLVED"
+    LEGACY_DIAGNOSTIC = "LEGACY_DIAGNOSTIC"
+
+
 class HandEpochStatus(str, Enum):
     """Lifecycle state of one real-hand identity."""
 
@@ -264,6 +280,8 @@ __all__ = [
     "HAND_EPOCH_SCHEMA_VERSION",
     "HandBoundaryEvidence",
     "HandBoundaryReason",
+    "HandEpochAuthorityMode",
+    "HandEpochAuthorityStatus",
     "HandEpoch",
     "HandEpochBoundary",
     "HandEpochStatus",

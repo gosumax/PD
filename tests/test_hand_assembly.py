@@ -7,6 +7,9 @@ import sys
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from app.pipeline.hand_assembler import HandAssembler
+from app.poker.primary_ledger_projection import project_primary_ledger_events
+from app.poker.rules.adapter import validate_authoritative_hand
+from app.poker.shadow_validation.math_engine import ContinuousChipAccountingEngine
 
 
 def _event(
@@ -31,6 +34,80 @@ def _event(
     if amount is not None:
         payload["amount"] = amount
     return payload
+
+
+def test_stage5_final_short_post_ante_stack_reaches_all_consumers_once() -> None:
+    epoch_id = "stage5-final-short-post-ante"
+    events = [
+        _event(1, "hand_start", hand_id=epoch_id),
+        _event(2, "posts_ante", actor="A", amount=300),
+        _event(3, "posts_ante", actor="B", amount=300),
+        _event(4, "posts_ante", actor="C", amount=300),
+        _event(5, "posts_small_blind", actor="B", amount=100),
+        _event(6, "posts_big_blind", actor="C", amount=200),
+        _event(7, "hole_cards_dealt"),
+    ]
+    for event in events:
+        event.update(
+            {
+                "authoritative_epoch_id": epoch_id,
+                "authoritative_epoch_start_frame": 100,
+                "_source_frame_index": 120,
+            }
+        )
+
+    hand = HandAssembler().assemble(
+        events,
+        seat_map={1: "A", 2: "B", 3: "C"},
+        starting_stacks={"A": 100, "B": 1_700, "C": 3_700},
+        epoch_production_values={
+            epoch_id: {
+                "roster": {1: "A", 2: "B", 3: "C"},
+                "initial_stacks": {1: 100, 2: 1_700, 3: 3_700},
+                "provenance": {
+                    1: {"effective": {"stack_source": "OPENAI_HIGH_CONFIDENCE"}},
+                    2: {"effective": {"stack_source": "OPENAI_HIGH_CONFIDENCE"}},
+                    3: {"effective": {"stack_source": "OPENAI_HIGH_CONFIDENCE"}},
+                },
+                "ante_roi_evidence": {
+                    "status": "VISIBLE",
+                    "visible": True,
+                    "displayed_value": 900,
+                    "source_frame_index": 120,
+                    "snapshot_frame_index": 120,
+                },
+            }
+        },
+    )["hands"][0]
+
+    canonical = hand["canonical_hand_start_state"]
+    primary = hand["primary_betting_report"]
+    ledger = project_primary_ledger_events(hand)
+    math = ContinuousChipAccountingEngine().analyze_hand(hand, completed=False)
+    rules = validate_authoritative_hand(hand)
+    fingerprint = canonical["fingerprint"]
+
+    assert hand["starting_stack_normalization"]["seats"][1]["math_seed"] == 400
+    assert canonical["starting_stacks_pre_forced"]["A"] == 400
+    assert canonical["available_stacks_post_forced"]["A"] == 100
+    assert {
+        primary["canonical_start_state_fingerprint"],
+        ledger["canonical_start_state_fingerprint"],
+        math["canonical_start_state_fingerprint"],
+        rules["adapter"]["canonical_start_state_fingerprint"],
+    } == {fingerprint}
+    assert primary["primary_start_state"]["starting_stacks_pre_forced"]["A"] == 400
+    assert math["math_start_state"]["starting_stacks_pre_forced"]["A"] == 400
+    assert rules["adapter"]["rules_start_state"]["starting_stacks_pre_forced"]["A"] == 400
+    assert primary["betting_round_start_state"]["state_after_forced_bets"]["players"][
+        "A"
+    ]["stack_remaining"] == 100
+    assert math["players"]["A"]["predicted_ending_stack"] == 100
+    assert rules["final_shadow_state"]["players"]["A"]["remaining_stack"] == 100
+    assert sum(
+        row["event_type"] == "posts_ante" and row["actor"] == "A"
+        for row in ledger["ledger_forced_bets"]
+    ) == 1
 
 
 def test_lifecycle_and_street_segmentation() -> None:
@@ -102,7 +179,7 @@ def test_preflop_fold_inference_between_confirmed_actions() -> None:
     assert hand["preflop_inference"]["inferred_folds"] == 1
 
 
-def test_forced_bet_inference_and_stack_ledger_updates() -> None:
+def test_unknown_blind_ratio_does_not_invent_small_blind_and_updates_known_ledger() -> None:
     assembler = HandAssembler()
     seat_map = {1: "A", 2: "B", 3: "C"}
     starting_stacks = {"A": 1000, "B": 1000, "C": 1000}
@@ -120,14 +197,16 @@ def test_forced_bet_inference_and_stack_ledger_updates() -> None:
     result = assembler.assemble(events, seat_map=seat_map, starting_stacks=starting_stacks)
     hand = result["hands"][0]
 
-    inferred_forced = [ev for ev in hand["forced_bets"] if ev.get("inferred")]
-    assert any(ev.get("event_type") == "posts_small_blind" and ev.get("actor") == "B" for ev in inferred_forced)
+    assert not any(
+        ev.get("event_type") == "posts_small_blind"
+        for ev in hand["forced_bets"]
+    )
 
     stacks = hand["stack_state"]["current_stacks"]
     assert stacks["A"] == 1100
-    assert stacks["B"] == 950
+    assert stacks["B"] == 1000
     assert stacks["C"] == 900
-    assert hand["confidence_flags"]["has_inferred_events"] is True
+    assert hand["canonical_hand_start_state"]["small_blind"]["amount"] is None
 
 
 def test_close_by_next_hand_start() -> None:
@@ -1066,6 +1145,908 @@ def test_qosumax_result_actor_resolves_to_decorated_frozen_nickname() -> None:
     assert hand["winner_events"][0]["actor"] == "igOSUMaxme"
 
 
+def test_unique_single_glyph_tail_actor_resolves_within_frozen_roster() -> None:
+    payout = _event(3, "collected_main_pot", amount=980, street="showdown")
+    payout["nick_raw"] = "filny"
+    payout["parse_confidence"] = 0.62
+    hand = HandAssembler().assemble(
+        [
+            _event(1, "posts_small_blind", actor="other", amount=50),
+            _event(2, "posts_big_blind", actor="filnv", amount=100),
+            payout,
+        ],
+        seat_map={1: "filnv", 2: "other", 3: "third_player"},
+        starting_stacks={
+            "filnv": 1_000,
+            "other": 1_000,
+            "third_player": 1_000,
+        },
+    )["hands"][0]
+
+    assert hand["winner_events"][0]["actor"] == "filnv"
+    assert hand["winner_events"][0]["actor_resolution_mode"] == "direct_or_fuzzy"
+
+
+def test_ambiguous_single_glyph_tail_actor_remains_unresolved() -> None:
+    payout = _event(3, "collected_main_pot", amount=300, street="showdown")
+    payout["nick_raw"] = "abcde"
+    payout["parse_confidence"] = 0.62
+    hand = HandAssembler().assemble(
+        [
+            _event(1, "posts_small_blind", actor="abcdf", amount=50),
+            _event(2, "posts_big_blind", actor="abcdg", amount=100),
+            payout,
+        ],
+        seat_map={1: "abcdf", 2: "abcdg", 3: "other"},
+        starting_stacks={"abcdf": 1_000, "abcdg": 1_000, "other": 1_000},
+    )["hands"][0]
+
+    assert hand["winner_events"][0]["actor"] is None
+    assert hand["winner_events"][0]["actor_exclusion_status"] == "unresolved_ambiguous"
+
+
+def _trusted_blind_event(
+    idx: int, event_type: str, *, actor: str, amount: int
+) -> Dict[str, Any]:
+    event = _event(idx, event_type, actor=actor, amount=amount)
+    event.update(
+        {
+            "raw_line": f"{actor} {event_type} {amount}",
+            "parse_confidence": 0.99,
+            "_merge_frame_pos": idx,
+        }
+    )
+    return event
+
+
+def _stage5_2_anchor_stream(*, sb_post_observed: bool) -> Dict[str, Any]:
+    anchor = {
+        "street": "preflop",
+        "street_confidence": 0.99,
+        "sb_seat": 1,
+        "sb_confidence": 0.99,
+        "bb_seat": 2,
+        "bb_confidence": 0.99,
+        "bet_amount_by_seat": ({1: 500} if sb_post_observed else {}),
+        "active_seat_signals": {1: True, 2: True, 3: True},
+    }
+    return {
+        "config": {"loaded": True, "has_required_minimum": True},
+        "by_merge_frame_pos": {
+            1: dict(anchor),
+            2: dict(anchor),
+            3: dict(anchor),
+            4: dict(anchor),
+        },
+    }
+
+
+def test_stage5_2_05_blind_level_and_sb_seat_do_not_create_sb_post() -> None:
+    hand_start = _event(1, "hand_start", hand_id="stage5-2-level-only")
+    hand_start["_merge_frame_pos"] = 1
+    level = _event(2, "blinds_set")
+    level.update(
+        {"blind_small": 500, "blind_big": 1000, "_merge_frame_pos": 2}
+    )
+    bb = _trusted_blind_event(
+        3, "posts_big_blind", actor="B", amount=1000
+    )
+    dealt = _event(4, "hole_cards_dealt")
+    dealt["_merge_frame_pos"] = 4
+
+    hand = HandAssembler().assemble(
+        [hand_start, level, bb, dealt],
+        seat_map={1: "A", 2: "B", 3: "C"},
+        starting_stacks={"A": 10000, "B": 10000, "C": 10000},
+        room="PokerDom",
+        table_anchor_stream=_stage5_2_anchor_stream(sb_post_observed=False),
+    )["hands"][0]
+
+    assert hand["blinds"] == {"small_blind": 500, "big_blind": 1000}
+    assert [row["event_type"] for row in hand["forced_bets"]] == [
+        "posts_big_blind"
+    ]
+    assert not any(
+        row.get("inferred_reason")
+        == "missing_sb_event_filled_from_anchor_and_blind_level"
+        for row in hand["forced_bets"]
+    )
+    canonical = hand["canonical_hand_start_state"]
+    assert canonical["small_blind"]["amount"] == 500
+    assert canonical["small_blind"]["posted"] is False
+    assert canonical["small_blind"]["posting_state"] == "UNRESOLVED"
+    assert canonical["small_blind"]["forced_contribution"] is None
+    assert hand["dead_small_blind_evidence"]["status"] == "UNRESOLVED"
+    assert any(
+        row.get("code") == "forced_bet_sequence_violation"
+        for row in hand["structural_violations"]
+    )
+    assert hand["stack_state"]["current_stacks"]["A"] == 10000
+    assert hand["stack_state"]["current_stacks"]["B"] == 9000
+
+
+def test_stage5_2_06_independent_table_posting_evidence_may_recover_sb() -> None:
+    hand_start = _event(1, "hand_start", hand_id="stage5-2-missing-chat")
+    hand_start["_merge_frame_pos"] = 1
+    level = _event(2, "blinds_set")
+    level.update(
+        {"blind_small": 500, "blind_big": 1000, "_merge_frame_pos": 2}
+    )
+    bb = _trusted_blind_event(
+        3, "posts_big_blind", actor="B", amount=1000
+    )
+    dealt = _event(4, "hole_cards_dealt")
+    dealt["_merge_frame_pos"] = 4
+
+    hand = HandAssembler().assemble(
+        [hand_start, level, bb, dealt],
+        seat_map={1: "A", 2: "B", 3: "C"},
+        starting_stacks={"A": 10000, "B": 10000, "C": 10000},
+        room="PokerDom",
+        table_anchor_stream=_stage5_2_anchor_stream(sb_post_observed=True),
+    )["hands"][0]
+
+    forced = list(hand["forced_bets"])
+    assert [row["event_type"] for row in forced] == [
+        "posts_small_blind",
+        "posts_big_blind",
+    ]
+    recovered = forced[0]
+    assert recovered["inferred"] is True
+    assert recovered["inferred_reason"] == (
+        "missing_blind_chat_event_derived_from_independent_table_posting_evidence"
+    )
+    assert recovered["independent_evidence"] is True
+    assert recovered["blind_evidence"]["trusted"] is True
+    assert hand["stack_state"]["current_stacks"]["A"] == 9500
+    assert hand["stack_state"]["current_stacks"]["B"] == 9000
+    canonical = hand["canonical_hand_start_state"]
+    assert canonical["small_blind"]["posted"] is True
+    assert canonical["small_blind"]["forced_contribution"] == 500
+
+
+def test_stage5_2_07_previous_bb_elimination_proves_dead_sb_and_opens_preflop() -> None:
+    events = [
+        _event(1, "hand_start", hand_id="stage5-2-before-bust"),
+        _trusted_blind_event(
+            2, "posts_small_blind", actor="A", amount=500
+        ),
+        _trusted_blind_event(
+            3, "posts_big_blind", actor="B", amount=1000
+        ),
+        _event(4, "player_left", actor="B"),
+        _event(5, "hand_start", hand_id="stage5-2-dead-sb"),
+        _trusted_blind_event(
+            6, "posts_big_blind", actor="C", amount=1000
+        ),
+        _event(7, "hole_cards_dealt"),
+        _event(8, "calls", actor="A", amount=1000),
+    ]
+
+    hands = HandAssembler().assemble(
+        events,
+        seat_map={1: "A", 2: "B", 3: "C"},
+        starting_stacks={"A": 10000, "B": 10000, "C": 10000},
+        room="PokerDom",
+    )["hands"]
+    hand = hands[1]
+
+    assert [row["event_type"] for row in hand["forced_bets"]] == [
+        "posts_big_blind"
+    ]
+    assert hand["dead_small_blind_evidence"]["status"] == "SUPPORTED"
+    assert hand["dead_small_blind_evidence"]["nominal_small_blind_seat"] == 2
+    canonical = hand["canonical_hand_start_state"]
+    assert canonical["small_blind"]["amount"] == 500
+    assert canonical["small_blind"]["posted"] is False
+    assert canonical["small_blind"]["seat"] == 2
+    assert canonical["big_blind"]["amount"] == 1000
+    assert canonical["big_blind"]["posted"] is True
+    assert any(
+        row.get("event_type") == "calls" and row.get("actor") == "A"
+        for row in hand["preflop_events"]
+    )
+    assert "sb_seat_unknown" not in set(
+        hand["preflop_inference"].get("disabled_reasons") or []
+    )
+    assert not any(
+        row.get("code") == "forced_bet_sequence_violation"
+        for row in hand["structural_violations"]
+    )
+    assert hand["stack_state"]["current_stacks"]["B"] == 9000
+    assert hand["stack_state"]["current_stacks"]["C"] == 9000
+
+
+def test_stage5_2_08_trusted_sb_level_derives_bb_level_without_posts() -> None:
+    hand_start = _event(1, "hand_start", hand_id="stage5-2-sb-level")
+    level = _event(2, "blinds_set")
+    level.update(
+        {
+            "blind_small": 500,
+            "raw_line": "Tournament blinds: small blind 500",
+            "parse_confidence": 0.99,
+        }
+    )
+
+    hand = HandAssembler().assemble(
+        [hand_start, level, _event(3, "hole_cards_dealt")],
+        seat_map={1: "A", 2: "B", 3: "C"},
+        starting_stacks={"A": 10000, "B": 10000, "C": 10000},
+        room="PokerDom",
+    )["hands"][0]
+
+    assert hand["blinds"] == {"small_blind": 500, "big_blind": 1000}
+    assert hand["forced_bets"] == []
+    canonical = hand["canonical_hand_start_state"]
+    assert canonical["small_blind"]["amount"] == 500
+    assert canonical["small_blind"]["posted"] is False
+    assert canonical["big_blind"]["amount"] == 1000
+    assert canonical["big_blind"]["posted"] is False
+
+
+def _stage5_3_level_event(idx: int, *, small: int, big: int) -> Dict[str, Any]:
+    event = _event(idx, "blinds_set")
+    event.update(
+        {
+            "blind_small": int(small),
+            "blind_big": int(big),
+            "raw_line": f"Tournament blinds {small}/{big}",
+            "parse_confidence": 0.99,
+            "blind_level_trusted": True,
+            "independent_evidence": True,
+        }
+    )
+    return event
+
+
+def _stage5_final_single_level_event(
+    idx: int,
+    *,
+    small: Optional[int] = None,
+    big: Optional[int] = None,
+) -> Dict[str, Any]:
+    event = _event(idx, "blinds_set")
+    event.update(
+        {
+            "raw_line": f"Tournament blind level {small or ''}/{big or ''}",
+            "parse_confidence": 0.99,
+            "blind_level_trusted": True,
+            "independent_evidence": True,
+        }
+    )
+    if small is not None:
+        event["blind_small"] = int(small)
+    if big is not None:
+        event["blind_big"] = int(big)
+    return event
+
+
+def test_stage5_3_01_short_bb_keeps_full_level_and_actual_contribution() -> None:
+    events = [
+        _event(1, "hand_start", hand_id="stage5-3-short-bb"),
+        _stage5_3_level_event(2, small=500, big=1000),
+        _trusted_blind_event(
+            3, "posts_small_blind", actor="B", amount=500
+        ),
+        _trusted_blind_event(
+            4, "posts_big_blind", actor="C", amount=800
+        ),
+        _event(5, "hole_cards_dealt"),
+    ]
+
+    hand = HandAssembler().assemble(
+        events,
+        seat_map={1: "A", 2: "B", 3: "C"},
+        starting_stacks={"A": 10000, "B": 10000, "C": 800},
+        room="PokerDom",
+    )["hands"][0]
+    canonical = hand["canonical_hand_start_state"]
+    big_blind = canonical["big_blind"]
+
+    assert big_blind["level_amount"] == 1000
+    assert big_blind["actual_post_amount"] == 800
+    assert big_blind["forced_contribution"] == 800
+    assert canonical["starting_stacks_pre_forced"]["C"] == 800
+    assert canonical["available_stacks_post_forced"]["C"] == 0
+    forced_bb = next(
+        row
+        for row in canonical["forced_bets"]
+        if row["event_type"] == "posts_big_blind"
+    )
+    assert forced_bb["amount"] == 800
+    assert not any(
+        row["event_type"] == "posts_big_blind" and row["amount"] == 200
+        for row in canonical["forced_bets"]
+    )
+    primary_start = hand["primary_betting_report"]["betting_round_start_state"]
+    assert primary_start["state_after_forced_bets"]["current_target"] == 1000
+    assert primary_start["state_after_forced_bets"]["last_full_raise_size"] == 1000
+    assert primary_start["state_after_forced_bets"]["players"]["C"][
+        "stack_remaining"
+    ] == 0
+    assert primary_start["state_after_forced_bets"]["players"]["C"][
+        "all_in"
+    ] is True
+
+
+def test_stage5_3_02_short_sb_keeps_level_and_debits_only_stack() -> None:
+    events = [
+        _event(1, "hand_start", hand_id="stage5-3-short-sb"),
+        _stage5_3_level_event(2, small=500, big=1000),
+        _trusted_blind_event(
+            3, "posts_small_blind", actor="B", amount=300
+        ),
+        _trusted_blind_event(
+            4, "posts_big_blind", actor="C", amount=1000
+        ),
+        _event(5, "hole_cards_dealt"),
+    ]
+
+    hand = HandAssembler().assemble(
+        events,
+        seat_map={1: "A", 2: "B", 3: "C"},
+        starting_stacks={"A": 10000, "B": 300, "C": 10000},
+        room="PokerDom",
+    )["hands"][0]
+    canonical = hand["canonical_hand_start_state"]
+
+    assert canonical["small_blind"]["level_amount"] == 500
+    assert canonical["small_blind"]["forced_contribution"] == 300
+    assert canonical["small_blind"]["actual_post_amount"] == 300
+    assert canonical["big_blind"]["level_amount"] == 1000
+    assert canonical["starting_stacks_pre_forced"]["B"] == 300
+    assert canonical["available_stacks_post_forced"]["B"] == 0
+    assert sum(
+        row["amount"]
+        for row in canonical["forced_bets"]
+        if row["event_type"] == "posts_small_blind"
+    ) == 300
+
+
+def test_stage5_3_03_normal_blinds_keep_equal_levels_and_contributions() -> None:
+    events = [
+        _event(1, "hand_start", hand_id="stage5-3-normal"),
+        _stage5_3_level_event(2, small=500, big=1000),
+        _trusted_blind_event(
+            3, "posts_small_blind", actor="B", amount=500
+        ),
+        _trusted_blind_event(
+            4, "posts_big_blind", actor="C", amount=1000
+        ),
+        _event(5, "hole_cards_dealt"),
+    ]
+
+    hand = HandAssembler().assemble(
+        events,
+        seat_map={1: "A", 2: "B", 3: "C"},
+        starting_stacks={"A": 10000, "B": 10000, "C": 10000},
+        room="PokerDom",
+    )["hands"][0]
+    canonical = hand["canonical_hand_start_state"]
+
+    assert canonical["small_blind"]["level_amount"] == 500
+    assert canonical["small_blind"]["forced_contribution"] == 500
+    assert canonical["big_blind"]["level_amount"] == 1000
+    assert canonical["big_blind"]["forced_contribution"] == 1000
+
+
+def test_stage5_3_04_sitout_occupant_is_not_dead_small_blind() -> None:
+    events = [
+        _event(1, "hand_start", hand_id="stage5-3-before-sitout"),
+        _trusted_blind_event(
+            2, "posts_small_blind", actor="A", amount=500
+        ),
+        _trusted_blind_event(
+            3, "posts_big_blind", actor="B", amount=1000
+        ),
+        _event(4, "player_sit_out", actor="B"),
+        _event(5, "hand_start", hand_id="stage5-3-sitout-sb"),
+        _trusted_blind_event(
+            6, "posts_big_blind", actor="C", amount=1000
+        ),
+        _event(7, "hole_cards_dealt"),
+    ]
+
+    hand = HandAssembler().assemble(
+        events,
+        seat_map={1: "A", 2: "B", 3: "C"},
+        starting_stacks={"A": 10000, "B": 10000, "C": 10000},
+        room="PokerDom",
+    )["hands"][1]
+    canonical = hand["canonical_hand_start_state"]
+
+    assert hand.get("dead_small_blind_evidence") is None
+    assert canonical["small_blind"]["seat"] == 2
+    assert canonical["small_blind"]["actor"] == "B"
+    assert canonical["small_blind"]["posting_state"] == "CONFIRMED_AUTO_POST"
+    assert canonical["small_blind"]["forced_contribution"] == 500
+    assert canonical["small_blind"]["provenance"] == (
+        "MANDATORY_OCCUPIED_BLIND_AUTO_POST_DERIVED"
+    )
+    assert "B" in canonical["sitting_out_players"]
+    assert canonical["seats"][2]["voluntary_responder"] is False
+    assert [row["event_type"] for row in canonical["forced_bets"]] == [
+        "posts_small_blind",
+        "posts_big_blind"
+    ]
+
+
+def test_stage5_3_05_real_player_left_still_proves_dead_small_blind() -> None:
+    events = [
+        _event(1, "hand_start", hand_id="stage5-3-before-left"),
+        _trusted_blind_event(
+            2, "posts_small_blind", actor="A", amount=500
+        ),
+        _trusted_blind_event(
+            3, "posts_big_blind", actor="B", amount=1000
+        ),
+        _event(4, "player_left", actor="B"),
+        _event(5, "hand_start", hand_id="stage5-3-dead-sb"),
+        _trusted_blind_event(
+            6, "posts_big_blind", actor="C", amount=1000
+        ),
+        _event(7, "hole_cards_dealt"),
+        _event(8, "calls", actor="A", amount=1000),
+    ]
+
+    hand = HandAssembler().assemble(
+        events,
+        seat_map={1: "A", 2: "B", 3: "C"},
+        starting_stacks={"A": 10000, "B": 10000, "C": 10000},
+        room="PokerDom",
+    )["hands"][1]
+    evidence = hand["dead_small_blind_evidence"]
+    canonical = hand["canonical_hand_start_state"]
+
+    assert evidence["status"] == "SUPPORTED"
+    assert evidence["vacancy_proof"] == (
+        "previous_big_blind_occupant_explicitly_left"
+    )
+    assert canonical["small_blind"]["posting_state"] == (
+        "CONFIRMED_NOT_POSTED_DEAD_SMALL_BLIND"
+    )
+    assert canonical["small_blind"]["forced_contribution"] == 0
+    assert any(row["event_type"] == "calls" for row in hand["preflop_events"])
+
+
+def test_stage5_3_06_sitout_with_observed_sb_is_retained_once() -> None:
+    events = [
+        _event(1, "hand_start", hand_id="stage5-3-before-sitout-post"),
+        _trusted_blind_event(
+            2, "posts_small_blind", actor="A", amount=500
+        ),
+        _trusted_blind_event(
+            3, "posts_big_blind", actor="B", amount=1000
+        ),
+        _event(4, "player_sit_out", actor="B"),
+        _event(5, "hand_start", hand_id="stage5-3-sitout-posts-sb"),
+        _trusted_blind_event(
+            6, "posts_small_blind", actor="B", amount=500
+        ),
+        _trusted_blind_event(
+            7, "posts_big_blind", actor="C", amount=1000
+        ),
+        _event(8, "hole_cards_dealt"),
+    ]
+
+    hand = HandAssembler().assemble(
+        events,
+        seat_map={1: "A", 2: "B", 3: "C"},
+        starting_stacks={"A": 10000, "B": 10000, "C": 10000},
+        room="PokerDom",
+    )["hands"][1]
+    canonical = hand["canonical_hand_start_state"]
+    sb_rows = [
+        row
+        for row in canonical["forced_bets"]
+        if row["event_type"] == "posts_small_blind" and row["actor"] == "B"
+    ]
+
+    assert len(sb_rows) == 1
+    assert sb_rows[0]["amount"] == 500
+    assert canonical["starting_stacks_pre_forced"]["B"] == 9000
+    assert canonical["available_stacks_post_forced"]["B"] == 8500
+    assert canonical["small_blind"]["forced_contribution"] == 500
+    assert canonical["seats"][2]["sitout"] is True
+    assert canonical["seats"][2]["voluntary_responder"] is False
+
+
+def test_stage5_5_assembler_short_sitout_small_blind_posts_remaining_stack() -> None:
+    events = [
+        _event(1, "hand_start", hand_id="stage5-5-before-short-sitout"),
+        _trusted_blind_event(
+            2, "posts_small_blind", actor="A", amount=500
+        ),
+        _trusted_blind_event(
+            3, "posts_big_blind", actor="B", amount=1000
+        ),
+        _event(4, "player_sit_out", actor="B"),
+        _event(5, "hand_start", hand_id="stage5-5-short-sitout-sb"),
+        _trusted_blind_event(
+            6, "posts_big_blind", actor="C", amount=1000
+        ),
+        _event(7, "hole_cards_dealt"),
+    ]
+
+    hand = HandAssembler().assemble(
+        events,
+        seat_map={1: "A", 2: "B", 3: "C"},
+        starting_stacks={"A": 10000, "B": 1300, "C": 10000},
+        room="PokerDom",
+    )["hands"][1]
+    canonical = hand["canonical_hand_start_state"]
+    auto_post = next(
+        row for row in hand["forced_bets"] if row.get("mandatory_auto_post")
+    )
+
+    assert auto_post["actor"] == "B"
+    assert auto_post["amount"] == 300
+    assert auto_post["short_all_in"] is True
+    assert auto_post["blind_level_amount"] == 500
+    assert canonical["small_blind"]["forced_contribution"] == 300
+    assert canonical["small_blind"]["level_amount"] == 500
+    assert canonical["available_stacks_post_forced"]["B"] == 0
+
+
+def test_stage5_5_assembler_unknown_sitout_stack_confirms_post_not_amount() -> None:
+    events = [
+        _event(1, "hand_start", hand_id="stage5-5-before-unknown-sitout"),
+        _trusted_blind_event(
+            2, "posts_small_blind", actor="A", amount=500
+        ),
+        _trusted_blind_event(
+            3, "posts_big_blind", actor="B", amount=1000
+        ),
+        _event(4, "player_sit_out", actor="B"),
+        _event(5, "hand_start", hand_id="stage5-5-unknown-sitout-sb"),
+        _trusted_blind_event(
+            6, "posts_big_blind", actor="C", amount=1000
+        ),
+        _event(7, "hole_cards_dealt"),
+    ]
+
+    hand = HandAssembler().assemble(
+        events,
+        seat_map={1: "A", 2: "B", 3: "C"},
+        starting_stacks={"A": 10000, "C": 10000},
+        room="PokerDom",
+    )["hands"][1]
+    canonical = hand["canonical_hand_start_state"]
+    auto_post = next(
+        row for row in hand["forced_bets"] if row.get("mandatory_auto_post")
+    )
+
+    assert auto_post["actor"] == "B"
+    assert auto_post["amount"] is None
+    assert auto_post["known_pre_forced_stack"] is None
+    assert canonical["small_blind"]["posted"] is True
+    assert canonical["small_blind"]["posting_state"] == (
+        "CONFIRMED_AUTO_POST_AMOUNT_UNRESOLVED"
+    )
+    assert canonical["small_blind"]["forced_contribution"] is None
+    assert canonical["forced_contribution_by_player"]["B"] is None
+    assert canonical["available_stacks_post_forced"]["B"] is None
+
+
+def test_stage5_5_assembler_sitout_big_blind_uses_occupied_rotation() -> None:
+    events = [
+        _event(1, "hand_start", hand_id="stage5-5-before-sitout-bb"),
+        _trusted_blind_event(
+            2, "posts_small_blind", actor="A", amount=500
+        ),
+        _trusted_blind_event(
+            3, "posts_big_blind", actor="B", amount=1000
+        ),
+        _event(4, "player_sit_out", actor="C"),
+        _event(5, "hand_start", hand_id="stage5-5-sitout-bb"),
+        _trusted_blind_event(
+            6, "posts_small_blind", actor="B", amount=500
+        ),
+        _event(7, "hole_cards_dealt"),
+    ]
+
+    hand = HandAssembler().assemble(
+        events,
+        seat_map={1: "A", 2: "B", 3: "C"},
+        starting_stacks={"A": 10000, "B": 10000, "C": 800},
+        room="PokerDom",
+    )["hands"][1]
+    canonical = hand["canonical_hand_start_state"]
+    auto_post = next(
+        row for row in hand["forced_bets"] if row.get("mandatory_auto_post")
+    )
+
+    assert auto_post["event_type"] == "posts_big_blind"
+    assert auto_post["actor"] == "C"
+    assert auto_post["amount"] == 800
+    assert auto_post["short_all_in"] is True
+    assert auto_post["blind_role_evidence"]["seat"] == 3
+    assert canonical["big_blind"]["level_amount"] == 1000
+    assert canonical["big_blind"]["forced_contribution"] == 800
+    assert canonical["available_stacks_post_forced"]["C"] == 0
+
+
+def test_stage5_final_ante_then_short_sb_uses_immediate_pre_blind_stack() -> None:
+    events = [
+        _event(1, "hand_start", hand_id="stage5-final-short-sb"),
+        _stage5_final_single_level_event(2, big=1000),
+        _trusted_blind_event(3, "posts_ante", actor="B", amount=300),
+        _trusted_blind_event(
+            4, "posts_small_blind", actor="B", amount=400
+        ),
+        _trusted_blind_event(
+            5, "posts_big_blind", actor="C", amount=1000
+        ),
+        _event(6, "hole_cards_dealt"),
+    ]
+
+    hand = HandAssembler().assemble(
+        events,
+        seat_map={1: "A", 2: "B", 3: "C"},
+        starting_stacks={"A": 10000, "B": 700, "C": 10000},
+        room="PokerDom",
+    )["hands"][0]
+    canonical = hand["canonical_hand_start_state"]
+    sb_event = next(
+        row
+        for row in hand["forced_bets"]
+        if row["event_type"] == "posts_small_blind"
+    )
+    sb_actual = next(
+        row
+        for row in hand["blind_resolution"]["actual_post_observations"]
+        if row["kind"] == "small_blind"
+    )
+
+    assert sb_event["stack_before_action"] == 400
+    assert sb_event["stack_after_action"] == 0
+    assert sb_actual["metadata"]["full_level_post_proven"] is False
+    assert hand["blinds"] == {"small_blind": 500, "big_blind": 1000}
+    assert canonical["small_blind"]["level_amount"] == 500
+    assert canonical["small_blind"]["forced_contribution"] == 400
+    assert canonical["available_stacks_post_forced"]["B"] == 0
+    assert sum(
+        row["event_type"] == "posts_small_blind"
+        for row in canonical["forced_bets"]
+    ) == 1
+
+
+def test_stage5_final_ante_then_short_bb_keeps_full_primary_target() -> None:
+    events = [
+        _event(1, "hand_start", hand_id="stage5-final-short-bb"),
+        _stage5_final_single_level_event(2, small=500),
+        _trusted_blind_event(3, "posts_ante", actor="C", amount=300),
+        _trusted_blind_event(
+            4, "posts_small_blind", actor="B", amount=500
+        ),
+        _trusted_blind_event(
+            5, "posts_big_blind", actor="C", amount=800
+        ),
+        _event(6, "hole_cards_dealt"),
+    ]
+
+    hand = HandAssembler().assemble(
+        events,
+        seat_map={1: "A", 2: "B", 3: "C"},
+        starting_stacks={"A": 10000, "B": 10000, "C": 1100},
+        room="PokerDom",
+    )["hands"][0]
+    canonical = hand["canonical_hand_start_state"]
+    bb_event = next(
+        row
+        for row in hand["forced_bets"]
+        if row["event_type"] == "posts_big_blind"
+    )
+    primary = hand["primary_betting_report"]["betting_round_start_state"][
+        "state_after_forced_bets"
+    ]
+
+    assert bb_event["stack_before_action"] == 800
+    assert bb_event["stack_after_action"] == 0
+    assert canonical["big_blind"]["level_amount"] == 1000
+    assert canonical["big_blind"]["forced_contribution"] == 800
+    assert canonical["available_stacks_post_forced"]["C"] == 0
+    assert primary["current_target"] == 1000
+    assert primary["last_full_raise_size"] == 1000
+
+
+def test_stage5_final_sitout_ante_then_short_sb_auto_posts_once() -> None:
+    events = [
+        _event(1, "hand_start", hand_id="stage5-final-prior-sitout-sb"),
+        _trusted_blind_event(
+            2, "posts_small_blind", actor="A", amount=500
+        ),
+        _trusted_blind_event(
+            3, "posts_big_blind", actor="B", amount=1000
+        ),
+        _event(4, "player_sit_out", actor="B"),
+        _event(5, "hand_start", hand_id="stage5-final-sitout-sb"),
+        _trusted_blind_event(6, "posts_ante", actor="B", amount=300),
+        _trusted_blind_event(
+            7, "posts_big_blind", actor="C", amount=1000
+        ),
+        _event(8, "hole_cards_dealt"),
+    ]
+
+    hand = HandAssembler().assemble(
+        events,
+        seat_map={1: "A", 2: "B", 3: "C"},
+        starting_stacks={"A": 10000, "B": 1700, "C": 10000},
+        room="PokerDom",
+    )["hands"][1]
+    canonical = hand["canonical_hand_start_state"]
+    auto_posts = [
+        row for row in hand["forced_bets"] if row.get("mandatory_auto_post")
+    ]
+
+    assert len(auto_posts) == 1
+    assert auto_posts[0]["event_type"] == "posts_small_blind"
+    assert auto_posts[0]["amount"] == 400
+    assert auto_posts[0]["short_all_in"] is True
+    assert auto_posts[0]["stack_before_action"] == 400
+    assert auto_posts[0]["stack_after_action"] == 0
+    assert canonical["starting_stacks_pre_forced"]["B"] == 700
+    assert canonical["small_blind"]["level_amount"] == 500
+    assert canonical["small_blind"]["forced_contribution"] == 400
+    assert canonical["available_stacks_post_forced"]["B"] == 0
+
+
+def test_stage5_final_sitout_ante_then_short_bb_keeps_primary_target() -> None:
+    events = [
+        _event(1, "hand_start", hand_id="stage5-final-prior-sitout-bb"),
+        _trusted_blind_event(
+            2, "posts_small_blind", actor="A", amount=500
+        ),
+        _trusted_blind_event(
+            3, "posts_big_blind", actor="B", amount=1000
+        ),
+        _event(4, "player_sit_out", actor="C"),
+        _event(5, "hand_start", hand_id="stage5-final-sitout-bb"),
+        _trusted_blind_event(6, "posts_ante", actor="C", amount=300),
+        _trusted_blind_event(
+            7, "posts_small_blind", actor="B", amount=500
+        ),
+        _event(8, "hole_cards_dealt"),
+    ]
+
+    hand = HandAssembler().assemble(
+        events,
+        seat_map={1: "A", 2: "B", 3: "C"},
+        starting_stacks={"A": 10000, "B": 10000, "C": 1100},
+        room="PokerDom",
+    )["hands"][1]
+    canonical = hand["canonical_hand_start_state"]
+    auto_posts = [
+        row for row in hand["forced_bets"] if row.get("mandatory_auto_post")
+    ]
+    primary = hand["primary_betting_report"]["betting_round_start_state"][
+        "state_after_forced_bets"
+    ]
+
+    assert len(auto_posts) == 1
+    assert auto_posts[0]["event_type"] == "posts_big_blind"
+    assert auto_posts[0]["amount"] == 800
+    assert auto_posts[0]["short_all_in"] is True
+    assert auto_posts[0]["stack_before_action"] == 800
+    assert auto_posts[0]["stack_after_action"] == 0
+    assert canonical["big_blind"]["level_amount"] == 1000
+    assert canonical["big_blind"]["forced_contribution"] == 800
+    assert canonical["available_stacks_post_forced"]["C"] == 0
+    assert primary["current_target"] == 1000
+    assert primary["last_full_raise_size"] == 1000
+
+
+def test_stage5_final_full_small_blind_after_ante_still_proves_level() -> None:
+    events = [
+        _event(1, "hand_start", hand_id="stage5-final-full-sb"),
+        _stage5_final_single_level_event(2, big=1000),
+        _trusted_blind_event(3, "posts_ante", actor="B", amount=300),
+        _trusted_blind_event(
+            4, "posts_small_blind", actor="B", amount=500
+        ),
+        _trusted_blind_event(
+            5, "posts_big_blind", actor="C", amount=1000
+        ),
+        _event(6, "hole_cards_dealt"),
+    ]
+
+    hand = HandAssembler().assemble(
+        events,
+        seat_map={1: "A", 2: "B", 3: "C"},
+        starting_stacks={"A": 10000, "B": 1300, "C": 10000},
+        room="PokerDom",
+    )["hands"][0]
+    sb_event = next(
+        row
+        for row in hand["forced_bets"]
+        if row["event_type"] == "posts_small_blind"
+    )
+    sb_evidence = hand["blind_resolution"]["small_blind_evidence"]
+
+    assert sb_event["stack_before_action"] == 1000
+    assert sb_event["stack_after_action"] == 500
+    assert sb_evidence["value"] == 500
+    assert sb_evidence["source_evidence_type"] == "actual_post"
+    assert sb_evidence["level_proof"] == (
+        "known_immediate_pre_blind_stack_and_positive_post_stack"
+    )
+    assert hand["canonical_hand_start_state"]["small_blind"][
+        "level_amount"
+    ] == 500
+    assert hand["canonical_hand_start_state"]["available_stacks_post_forced"][
+        "B"
+    ] == 500
+
+
+def test_stage5_final_explicit_levels_win_over_short_posts_after_ante() -> None:
+    events = [
+        _event(1, "hand_start", hand_id="stage5-final-explicit-levels"),
+        _stage5_3_level_event(2, small=500, big=1000),
+        _trusted_blind_event(3, "posts_ante", actor="B", amount=300),
+        _trusted_blind_event(4, "posts_ante", actor="C", amount=300),
+        _trusted_blind_event(
+            5, "posts_small_blind", actor="B", amount=400
+        ),
+        _trusted_blind_event(
+            6, "posts_big_blind", actor="C", amount=800
+        ),
+        _event(7, "hole_cards_dealt"),
+    ]
+
+    hand = HandAssembler().assemble(
+        events,
+        seat_map={1: "A", 2: "B", 3: "C"},
+        starting_stacks={"A": 10000, "B": 700, "C": 1100},
+        room="PokerDom",
+    )["hands"][0]
+    canonical = hand["canonical_hand_start_state"]
+
+    assert hand["blinds"] == {"small_blind": 500, "big_blind": 1000}
+    assert canonical["small_blind"]["level_amount"] == 500
+    assert canonical["small_blind"]["forced_contribution"] == 400
+    assert canonical["big_blind"]["level_amount"] == 1000
+    assert canonical["big_blind"]["forced_contribution"] == 800
+
+
+def test_stage5_final_unknown_sitout_stack_after_ante_keeps_amount_unknown() -> None:
+    events = [
+        _event(1, "hand_start", hand_id="stage5-final-prior-unknown"),
+        _trusted_blind_event(
+            2, "posts_small_blind", actor="A", amount=500
+        ),
+        _trusted_blind_event(
+            3, "posts_big_blind", actor="B", amount=1000
+        ),
+        _event(4, "player_sit_out", actor="B"),
+        _event(5, "hand_start", hand_id="stage5-final-unknown-sb"),
+        _trusted_blind_event(6, "posts_ante", actor="B", amount=300),
+        _trusted_blind_event(
+            7, "posts_big_blind", actor="C", amount=1000
+        ),
+        _event(8, "hole_cards_dealt"),
+    ]
+
+    hand = HandAssembler().assemble(
+        events,
+        seat_map={1: "A", 2: "B", 3: "C"},
+        starting_stacks={"A": 10000, "C": 10000},
+        room="PokerDom",
+    )["hands"][1]
+    canonical = hand["canonical_hand_start_state"]
+    auto_post = next(
+        row for row in hand["forced_bets"] if row.get("mandatory_auto_post")
+    )
+
+    assert auto_post["event_type"] == "posts_small_blind"
+    assert auto_post["amount"] is None
+    assert auto_post["stack_before_action"] is None
+    assert auto_post["stack_after_action"] is None
+    assert canonical["small_blind"]["posted"] is True
+    assert canonical["small_blind"]["level_amount"] == 500
+    assert canonical["small_blind"]["forced_contribution"] is None
+    assert canonical["available_stacks_post_forced"]["B"] is None
+
+
 def test_noise_classified_line_cannot_open_implicit_hand() -> None:
     assembler = HandAssembler()
     noisy_sb = _event(1, "posts_small_blind", actor="A", amount=50)
@@ -1217,3 +2198,284 @@ def test_range_edge_filter_marks_unresolved_end_of_stream_tail_as_trailing_parti
     assert int(hand_assembly.get("primary_hands_count") or 0) == 0
     assert int(hand_assembly.get("leading_partial_fragments_excluded_count") or 0) == 0
     assert int(hand_assembly.get("trailing_partial_fragments_excluded_count") or 0) == 1
+
+
+def _stage5_unknown_ante(idx: int, actor: str) -> Dict[str, Any]:
+    event = _event(idx, "posts_ante", actor=actor)
+    event.update(
+        {
+            "raw_line": f"{actor} posts_ante [unreadable]",
+            "parse_confidence": 0.99,
+            "_merge_frame_pos": idx,
+        }
+    )
+    return event
+
+
+def _stage5_trusted_ante_level(idx: int, amount: int) -> Dict[str, Any]:
+    event = _event(idx, "ante_set")
+    event.update(
+        {
+            "ante": amount,
+            "raw_line": f"Tournament ante {amount}",
+            "parse_confidence": 0.99,
+            "independent_evidence": True,
+            "_merge_frame_pos": idx,
+        }
+    )
+    return event
+
+
+def test_stage5_recovered_ante_updates_stack_before_short_small_blind() -> None:
+    events = [
+        _event(1, "hand_start", hand_id="stage5-ante-recovery-short-sb"),
+        _stage5_3_level_event(2, small=500, big=1000),
+        _trusted_blind_event(3, "posts_ante", actor="A", amount=300),
+        _stage5_unknown_ante(4, "B"),
+        _trusted_blind_event(5, "posts_ante", actor="C", amount=300),
+        _trusted_blind_event(6, "posts_small_blind", actor="B", amount=400),
+        _trusted_blind_event(7, "posts_big_blind", actor="C", amount=1000),
+        _event(8, "hole_cards_dealt"),
+    ]
+
+    hand = HandAssembler().assemble(
+        events,
+        seat_map={1: "A", 2: "B", 3: "C"},
+        starting_stacks={"A": 10_000, "B": 700, "C": 10_000},
+        room="PokerDom",
+    )["hands"][0]
+    ante = next(
+        row
+        for row in hand["forced_bets"]
+        if row["event_type"] == "posts_ante" and row["actor"] == "B"
+    )
+    small = next(
+        row for row in hand["forced_bets"] if row["event_type"] == "posts_small_blind"
+    )
+
+    assert ante["amount"] == 300
+    assert ante["inferred"] is True
+    assert small["stack_before_action"] == 400
+    assert small["stack_after_action"] == 0
+    assert hand["canonical_hand_start_state"]["small_blind"]["level_amount"] == 500
+    assert hand["canonical_hand_start_state"]["small_blind"]["forced_contribution"] == 400
+    assert sum(
+        row["event_type"] == "posts_ante" and row["actor"] == "B"
+        for row in hand["canonical_hand_start_state"]["forced_bets"]
+    ) == 1
+
+
+def test_stage5_recovered_ante_updates_stack_before_short_big_blind_target() -> None:
+    events = [
+        _event(1, "hand_start", hand_id="stage5-ante-recovery-short-bb"),
+        _stage5_3_level_event(2, small=500, big=1000),
+        _trusted_blind_event(3, "posts_ante", actor="A", amount=300),
+        _trusted_blind_event(4, "posts_ante", actor="B", amount=300),
+        _stage5_unknown_ante(5, "C"),
+        _trusted_blind_event(6, "posts_small_blind", actor="B", amount=500),
+        _trusted_blind_event(7, "posts_big_blind", actor="C", amount=800),
+        _event(8, "hole_cards_dealt"),
+    ]
+
+    hand = HandAssembler().assemble(
+        events,
+        seat_map={1: "A", 2: "B", 3: "C"},
+        starting_stacks={"A": 10_000, "B": 10_000, "C": 1_100},
+        room="PokerDom",
+    )["hands"][0]
+    big = next(
+        row for row in hand["forced_bets"] if row["event_type"] == "posts_big_blind"
+    )
+    primary = hand["primary_betting_report"]["betting_round_start_state"][
+        "state_after_forced_bets"
+    ]
+
+    assert big["stack_before_action"] == 800
+    assert big["stack_after_action"] == 0
+    assert hand["canonical_hand_start_state"]["big_blind"]["level_amount"] == 1000
+    assert hand["canonical_hand_start_state"]["big_blind"]["forced_contribution"] == 800
+    assert primary["current_target"] == 1000
+    assert primary["last_full_raise_size"] == 1000
+
+
+def test_stage5_trusted_current_level_recovers_unread_personal_ante() -> None:
+    events = [
+        _event(1, "hand_start", hand_id="stage5-ante-level"),
+        _stage5_trusted_ante_level(2, 300),
+        _stage5_unknown_ante(3, "B"),
+        _trusted_blind_event(4, "posts_small_blind", actor="B", amount=500),
+        _trusted_blind_event(5, "posts_big_blind", actor="C", amount=1000),
+        _event(6, "hole_cards_dealt"),
+    ]
+
+    hand = HandAssembler().assemble(
+        events,
+        seat_map={1: "A", 2: "B", 3: "C"},
+        starting_stacks={"A": 10_000, "B": 10_000, "C": 10_000},
+        room="PokerDom",
+    )["hands"][0]
+    ante = next(row for row in hand["forced_bets"] if row["event_type"] == "posts_ante")
+    canonical_ante = next(
+        row
+        for row in hand["canonical_hand_start_state"]["forced_bets"]
+        if row["event_type"] == "posts_ante"
+    )
+
+    assert ante["amount"] == 300
+    assert ante["ante_recovery_provenance"] == "DERIVED_FROM_LEVEL"
+    assert canonical_ante["canonical_provenance"] == "DERIVED_FROM_LEVEL"
+    assert hand["canonical_hand_start_state"]["available_stacks_post_forced"]["B"] == 9_200
+
+
+def test_stage5_neighbor_stack_delta_recovers_ante_in_production_flow() -> None:
+    events = [
+        {**_event(0, "hand_start", hand_id="stage5-ante-stack-delta"), "_merge_frame_pos": 0},
+        _stage5_unknown_ante(2, "B"),
+        _trusted_blind_event(4, "posts_small_blind", actor="B", amount=500),
+        _trusted_blind_event(5, "posts_big_blind", actor="C", amount=1000),
+        {**_event(6, "hole_cards_dealt"), "_merge_frame_pos": 6},
+    ]
+    anchors = {
+        "config": {"loaded": True, "has_required_minimum": True},
+        "by_merge_frame_pos": {
+            0: {"stack_chips_by_seat": {2: 10_000}},
+            1: {"stack_chips_by_seat": {2: 10_000}},
+            3: {"stack_chips_by_seat": {2: 9_700}},
+            4: {"stack_chips_by_seat": {2: 9_700}},
+            5: {"stack_chips_by_seat": {2: 9_200}},
+            6: {"stack_chips_by_seat": {2: 9_200}},
+        },
+    }
+
+    hand = HandAssembler().assemble(
+        events,
+        seat_map={1: "A", 2: "B", 3: "C"},
+        starting_stacks={"A": 10_000, "B": 10_000, "C": 10_000},
+        room="PokerDom",
+        table_anchor_stream=anchors,
+    )["hands"][0]
+    ante = next(row for row in hand["forced_bets"] if row["event_type"] == "posts_ante")
+
+    assert ante["amount"] == 300
+    assert ante["ante_recovery_provenance"] == "DERIVED_FROM_STACK_DELTA"
+    assert ante["stack_before_action"] == 10_000
+    assert ante["stack_after_action"] == 9_700
+
+
+def test_stage5_irrecoverable_ante_invalidates_only_that_players_stack() -> None:
+    events = [
+        _event(1, "hand_start", hand_id="stage5-ante-true-unknown"),
+        _stage5_unknown_ante(2, "B"),
+        _trusted_blind_event(3, "posts_small_blind", actor="B", amount=500),
+        _trusted_blind_event(4, "posts_big_blind", actor="C", amount=1000),
+        _event(5, "hole_cards_dealt"),
+    ]
+
+    hand = HandAssembler().assemble(
+        events,
+        seat_map={1: "A", 2: "B", 3: "C"},
+        starting_stacks={"A": 10_000, "B": 1_300, "C": 10_000},
+        room="PokerDom",
+    )["hands"][0]
+    small = next(
+        row for row in hand["forced_bets"] if row["event_type"] == "posts_small_blind"
+    )
+    stacks = hand["stack_state"]["current_stacks"]
+    canonical = hand["canonical_hand_start_state"]
+
+    assert hand["ante_recovery"]["status"] == "UNRESOLVED"
+    assert stacks["B"] is None
+    assert stacks["A"] == 10_000
+    assert stacks["C"] == 9_000
+    assert small["stack_before_action"] is None
+    assert small["stack_after_action"] is None
+    assert small["stack_update_uncertain"] is True
+    assert canonical["available_stacks_post_forced"]["B"] is None
+    assert canonical["forced_contribution_by_player"]["B"] is None
+
+
+def test_stage5_unknown_ante_preserves_actual_blind_without_stale_level_proof() -> None:
+    events = [
+        _event(1, "hand_start", hand_id="stage5-ante-unknown-no-level"),
+        _stage5_unknown_ante(2, "B"),
+        _trusted_blind_event(3, "posts_small_blind", actor="B", amount=500),
+        _trusted_blind_event(4, "posts_big_blind", actor="C", amount=1000),
+        _event(5, "hole_cards_dealt"),
+    ]
+
+    hand = HandAssembler().assemble(
+        events,
+        seat_map={1: "A", 2: "B", 3: "C"},
+        starting_stacks={"A": 10_000, "B": 1_300, "C": 10_000},
+        room="PokerDom",
+    )["hands"][0]
+    canonical = hand["canonical_hand_start_state"]
+
+    assert canonical["small_blind"]["actual_post_amount"] == 500
+    assert canonical["small_blind"]["level_provenance"] != (
+        "IMMEDIATE_PRE_BLIND_STACK_PROVES_FULL_POST"
+    )
+    assert canonical["available_stacks_post_forced"]["B"] is None
+
+
+def test_stage5_sitout_recoverable_ante_auto_posts_short_blind_once() -> None:
+    events = [
+        _event(1, "hand_start", hand_id="stage5-before-recoverable-sitout"),
+        _trusted_blind_event(2, "posts_small_blind", actor="A", amount=500),
+        _trusted_blind_event(3, "posts_big_blind", actor="B", amount=1000),
+        _event(4, "player_sit_out", actor="B"),
+        _event(5, "hand_start", hand_id="stage5-recoverable-sitout"),
+        _stage5_3_level_event(6, small=500, big=1000),
+        _trusted_blind_event(7, "posts_ante", actor="A", amount=300),
+        _stage5_unknown_ante(8, "B"),
+        _trusted_blind_event(9, "posts_ante", actor="C", amount=300),
+        _trusted_blind_event(10, "posts_big_blind", actor="C", amount=1000),
+        _event(11, "hole_cards_dealt"),
+    ]
+
+    hand = HandAssembler().assemble(
+        events,
+        seat_map={1: "A", 2: "B", 3: "C"},
+        starting_stacks={"A": 10_000, "B": 1_700, "C": 10_000},
+        room="PokerDom",
+    )["hands"][1]
+    auto_posts = [row for row in hand["forced_bets"] if row.get("mandatory_auto_post")]
+
+    assert len(auto_posts) == 1
+    assert auto_posts[0]["actor"] == "B"
+    assert auto_posts[0]["amount"] == 400
+    assert auto_posts[0]["short_all_in"] is True
+    assert auto_posts[0]["stack_before_action"] == 400
+    assert auto_posts[0]["stack_after_action"] == 0
+
+
+def test_stage5_sitout_irrecoverable_ante_knows_posting_not_amount() -> None:
+    events = [
+        _event(1, "hand_start", hand_id="stage5-before-unresolved-sitout"),
+        _trusted_blind_event(2, "posts_small_blind", actor="A", amount=500),
+        _trusted_blind_event(3, "posts_big_blind", actor="B", amount=1000),
+        _event(4, "player_sit_out", actor="B"),
+        _event(5, "hand_start", hand_id="stage5-unresolved-sitout"),
+        _stage5_3_level_event(6, small=500, big=1000),
+        _stage5_unknown_ante(7, "B"),
+        _trusted_blind_event(8, "posts_big_blind", actor="C", amount=1000),
+        _event(9, "hole_cards_dealt"),
+    ]
+
+    hand = HandAssembler().assemble(
+        events,
+        seat_map={1: "A", 2: "B", 3: "C"},
+        starting_stacks={"A": 10_000, "B": 2_300, "C": 10_000},
+        room="PokerDom",
+    )["hands"][1]
+    canonical = hand["canonical_hand_start_state"]
+    auto_post = next(row for row in hand["forced_bets"] if row.get("mandatory_auto_post"))
+
+    assert auto_post["actor"] == "B"
+    assert auto_post["amount"] is None
+    assert auto_post["stack_before_action"] is None
+    assert auto_post["stack_after_action"] is None
+    assert canonical["small_blind"]["posted"] is True
+    assert canonical["small_blind"]["level_amount"] == 500
+    assert canonical["small_blind"]["forced_contribution"] is None
+    assert canonical["available_stacks_post_forced"]["B"] is None

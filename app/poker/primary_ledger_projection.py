@@ -7,6 +7,10 @@ import hashlib
 import json
 from typing import Any, Mapping, Sequence
 
+from app.poker.canonical_hand_start import (
+    canonical_forced_bets,
+    get_canonical_hand_start_state,
+)
 from app.poker.settlement_boundary import validate_settlement_events
 
 ACCEPTED_PRIMARY_STATUSES = {"SUPPORTED", "DERIVED"}
@@ -119,12 +123,49 @@ def _projection_rejection(
         for row in event.get("contradictions") or []
         if isinstance(row, Mapping)
     }
+    source_action_evidence = (
+        event.get("source_action_evidence")
+        if isinstance(event.get("source_action_evidence"), Mapping)
+        else {}
+    )
+    source_action_amount = _safe_int(source_action_evidence.get("amount"))
+    source_action_type = str(
+        source_action_evidence.get("event_type") or ""
+    ).lower()
+    resolved_increment = _safe_int(event.get("incremental_amount"))
+    resolved_total = _safe_int(event.get("total_street_contribution"))
+    source_amount_matches = bool(
+        source_action_amount is not None
+        and (
+            source_action_type in {"calls", "calls_all_in"}
+            and source_action_amount == resolved_increment
+            or source_action_type == "bets"
+            and source_action_amount == resolved_total
+            or source_action_type
+            in {"raises", "raises_to", "raises_to_all_in"}
+            and source_action_amount == resolved_total
+        )
+    )
+    top = _safe_int(event.get("top_live_pot_chips"))
+    center = _safe_int(event.get("center_collected_pot_chips"))
+    other = _safe_int(event.get("other_outstanding_bets_chips"))
+    exact_source_pot_reconciled = bool(
+        str(event.get("evidence_source") or "")
+        == "source_numeric+exact_pot"
+        and source_amount_matches
+        and top is not None
+        and center is not None
+        and other is not None
+        and resolved_total is not None
+        and int(center + other + resolved_total) == int(top)
+    )
     # Raw OCR may be contradicted only when an independent live-pot equation
-    # supplies the reconciled amount (H4 11596 -> 1596).  A sizing-only value
-    # contradicted by synchronized evidence is not ledger-grade (H1 11415).
+    # supplies the reconciled amount.  A sizing-only value contradicted by
+    # synchronized evidence is not ledger-grade.
     if contradiction_codes and not (
         str(event.get("evidence_source") or "").startswith("live_pot")
         and _safe_int(event.get("pot_derived_outstanding")) is not None
+        or exact_source_pot_reconciled
     ):
         return "REJECTED_CONTRADICTED"
     if action in MONETARY_ACTIONS:
@@ -132,11 +173,21 @@ def _projection_rejection(
         total = _safe_int(event.get("total_street_contribution"))
         if incremental is None or total is None or incremental <= 0 or total < incremental:
             return "REJECTED_UNRESOLVED"
-        top = _safe_int(event.get("top_live_pot_chips"))
-        center = _safe_int(event.get("center_collected_pot_chips"))
-        other = _safe_int(event.get("other_outstanding_bets_chips"))
         collected = center if center is not None else aggregate_ante_hint
-        if top is not None and collected is not None and other is not None:
+        # TOP is an action-local equation only when live-pot reconciliation
+        # supplied the action amount.  A sizing ROI can appear one sampled
+        # frame before the pot animation updates; applying a strict TOP check
+        # there would reject a rules-legal, downstream-confirmed raise merely
+        # because TOP was still the pre-action snapshot.
+        pot_is_action_local = str(
+            event.get("evidence_source") or ""
+        ).startswith("live_pot")
+        if (
+            pot_is_action_local
+            and top is not None
+            and collected is not None
+            and other is not None
+        ):
             expected_top_after = int(collected + other + total)
             # A sampled TOP can already include a later actor from the same
             # coarse observation window, so it may exceed this action-local
@@ -150,13 +201,32 @@ def _projection_rejection(
 def project_primary_ledger_events(hand: Mapping[str, Any]) -> dict[str, Any]:
     """Build the authoritative ledger stream without reviving chat betting."""
 
+    canonical_start = get_canonical_hand_start_state(hand)
+    canonical_forced = canonical_forced_bets(hand)
+    unresolved_forced_players = sorted(
+        str(actor)
+        for actor, contribution in dict(
+            canonical_start.get("forced_contribution_by_player") or {}
+        ).items()
+        if contribution is None and str(actor or "").strip()
+    )
+    legacy = _legacy_events(hand)
+    legacy_without_forced = [
+        event
+        for event in legacy
+        if str(event.get("event_type") or "").strip().lower()
+        not in {"posts_ante", "posts_small_blind", "posts_big_blind"}
+    ]
     primary = [dict(row) for row in hand.get("primary_betting_events") or [] if isinstance(row, Mapping)]
     if not primary:
         return {
-            "authoritative_source": "legacy_canonical_no_primary_available",
-            "events": _legacy_events(hand),
+            "authoritative_source": "canonical_start_plus_legacy_no_primary_available",
+            "events": canonical_forced + legacy_without_forced,
             "projection_table": [],
             "settlement_projection": [],
+            "canonical_start_state_fingerprint": canonical_start.get("fingerprint"),
+            "ledger_forced_bets": deepcopy(canonical_forced),
+            "unresolved_forced_contribution_players": unresolved_forced_players,
         }
 
     epoch_id = str(
@@ -170,7 +240,8 @@ def project_primary_ledger_events(hand: Mapping[str, Any]) -> dict[str, Any]:
     normalization = normalization if isinstance(normalization, Mapping) else {}
     aggregate_ante_hint = _safe_int(normalization.get("displayed_ante_pool"))
     retained: list[dict[str, Any]] = []
-    for event in _legacy_events(hand):
+    retained.extend(canonical_forced)
+    for event in legacy_without_forced:
         # Forced money, street boundaries and settlement remain authoritative;
         # only legacy voluntary actions are removed.
         if str(event.get("event_type") or "").strip().lower() not in LEGACY_VOLUNTARY_EVENT_TYPES:
@@ -290,10 +361,21 @@ def project_primary_ledger_events(hand: Mapping[str, Any]) -> dict[str, Any]:
         "events": combined,
         "projection_table": table,
         "settlement_projection": list(settlement["settlement_projection"]),
+        "canonical_start_state_fingerprint": canonical_start.get("fingerprint"),
+        "ledger_forced_bets": deepcopy(canonical_forced),
+        "unresolved_forced_contribution_players": unresolved_forced_players,
     }
 
 
 def aggregate_ante_pool(hand: Mapping[str, Any], events: Sequence[Mapping[str, Any]]) -> dict[str, int]:
+    canonical = get_canonical_hand_start_state(hand)
+    canonical_ante = canonical.get("ante")
+    if isinstance(canonical_ante, Mapping):
+        return {
+            "ante_pool_total_chips": int(canonical_ante.get("total") or 0),
+            "ante_attributed_chips": int(canonical_ante.get("attributed") or 0),
+            "ante_unattributed_chips": int(canonical_ante.get("unattributed") or 0),
+        }
     normalization = hand.get("starting_stack_normalization")
     normalization = normalization if isinstance(normalization, Mapping) else {}
     pool = _safe_int(normalization.get("displayed_ante_pool")) or 0

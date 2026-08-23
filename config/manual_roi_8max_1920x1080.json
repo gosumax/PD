@@ -12,6 +12,12 @@
       "chat_log"
     ],
     "optional": [
+      "action_label",
+      "bet_amount_bb",
+      "shown_cards",
+      "action_bet",
+      "showdown_status",
+      "showdown_info_bar",
       "players_left",
       "paid_places",
       "stage_color_banner",
@@ -21,8 +27,9 @@
       "board_flop",
       "board_turn",
       "board_river",
-      "showdown_status",
-      "showdown_info_bar"
+      "tournament_bounty_popup",
+      "tournament_elimination_popup",
+      "tournament_notification"
     ]
   },
   "seats": {
@@ -39,8 +46,6 @@
         828,
         253
       ],
-      "showdown_status": [646, 175, 832, 212],
-      "showdown_info_bar": [566, 212, 833, 265],
       "action_label": null,
       "bet_amount_bb": null,
       "shown_cards": [
@@ -54,7 +59,9 @@
         281,
         832,
         326
-      ]
+      ],
+      "showdown_status": null,
+      "showdown_info_bar": null
     },
     "seat2": {
       "nick": [
@@ -69,8 +76,6 @@
         1171,
         320
       ],
-      "showdown_status": [979, 245, 1172, 287],
-      "showdown_info_bar": [900, 288, 1176, 332],
       "action_label": null,
       "bet_amount_bb": null,
       "shown_cards": [
@@ -84,7 +89,9 @@
         348,
         1104,
         395
-      ]
+      ],
+      "showdown_status": null,
+      "showdown_info_bar": null
     },
     "seat3": {
       "nick": [
@@ -99,8 +106,6 @@
         1385,
         528
       ],
-      "showdown_status": [1200, 455, 1386, 494],
-      "showdown_info_bar": [1120, 497, 1390, 540],
       "action_label": null,
       "bet_amount_bb": null,
       "shown_cards": [
@@ -114,7 +119,9 @@
         448,
         1109,
         523
-      ]
+      ],
+      "showdown_status": null,
+      "showdown_info_bar": null
     },
     "seat4": {
       "nick": [
@@ -129,8 +136,6 @@
         1169,
         755
       ],
-      "showdown_status": [982, 679, 1170, 718],
-      "showdown_info_bar": [903, 719, 1174, 767],
       "action_label": null,
       "bet_amount_bb": null,
       "shown_cards": [
@@ -144,7 +149,9 @@
         540,
         1114,
         595
-      ]
+      ],
+      "showdown_status": null,
+      "showdown_info_bar": null
     },
     "seat5": {
       "nick": [
@@ -159,8 +166,6 @@
         833,
         817
       ],
-      "showdown_status": [641, 743, 832, 782],
-      "showdown_info_bar": [562, 782, 838, 829],
       "action_label": null,
       "bet_amount_bb": null,
       "shown_cards": [
@@ -174,7 +179,9 @@
         610,
         810,
         659
-      ]
+      ],
+      "showdown_status": null,
+      "showdown_info_bar": null
     },
     "seat6": {
       "nick": [
@@ -189,8 +196,6 @@
         490,
         754
       ],
-      "showdown_status": [300, 679, 492, 718],
-      "showdown_info_bar": [220, 719, 495, 766],
       "action_label": null,
       "bet_amount_bb": null,
       "shown_cards": [
@@ -204,7 +209,9 @@
         550,
         380,
         592
-      ]
+      ],
+      "showdown_status": null,
+      "showdown_info_bar": null
     },
     "seat7": {
       "nick": [
@@ -219,8 +226,6 @@
         274,
         530
       ],
-      "showdown_status": [86, 455, 274, 492],
-      "showdown_info_bar": [5, 493, 279, 542],
       "action_label": null,
       "bet_amount_bb": null,
       "shown_cards": [
@@ -234,7 +239,9 @@
         458,
         430,
         527
-      ]
+      ],
+      "showdown_status": null,
+      "showdown_info_bar": null
     },
     "seat8": {
       "nick": [
@@ -249,8 +256,6 @@
         486,
         324
       ],
-      "showdown_status": [301, 246, 487, 284],
-      "showdown_info_bar": [221, 286, 491, 336],
       "action_label": null,
       "bet_amount_bb": null,
       "shown_cards": [
@@ -264,7 +269,9 @@
         336,
         515,
         395
-      ]
+      ],
+      "showdown_status": null,
+      "showdown_info_bar": null
     }
   },
   "chat": {
@@ -329,6 +336,19 @@
       403,
       942,
       541
+    ],
+    "tournament_bounty_popup": [
+      1414,
+      570,
+      1886,
+      942
+    ],
+    "tournament_elimination_popup": null,
+    "tournament_notification": [
+      437,
+      488,
+      955,
+      557
     ]
   }
 }

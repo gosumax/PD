@@ -226,3 +226,28 @@ def test_25_legacy_chat_action_cannot_duplicate_primary():
     projection = project_primary_ledger_events(_hand([_primary("BET", incremental=200, total=200, street="flop", frame=20)], legacy=legacy))
     bets = [event for event in projection["events"] if event.get("event_type") == "bets"]
     assert len(bets) == 1 and bets[0]["amount"] == 200
+
+
+def test_exact_source_and_pot_correction_is_ledger_grade():
+    event = _primary("BET", incremental=200, total=200, street="river", frame=40)
+    event.update({
+        "evidence_source": "source_numeric+exact_pot",
+        "source_action_evidence": {"event_type": "bets", "amount": 200},
+        "center_collected_pot_chips": 500,
+        "other_outstanding_bets_chips": 0,
+        "top_live_pot_chips": 700,
+        "contradictions": [{"code": "sizing_contradicted_by_live_pot"}],
+    })
+    projection = project_primary_ledger_events(
+        _hand(
+            [event],
+            legacy=[
+                _legacy("street_flop", street="flop", frame=10),
+                _legacy("street_turn", street="turn", frame=20),
+                _legacy("street_river", street="river", frame=30),
+            ],
+        )
+    )
+
+    assert projection["projection_table"][0]["projection_status"] == "APPLIED"
+    assert next(row for row in projection["events"] if row.get("primary"))["amount"] == 200

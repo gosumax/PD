@@ -25,7 +25,7 @@ def test_forced_bets_derives_sb_from_bb() -> None:
         bb_amount=100,
     )
 
-    report = infer_forced_bets(state)
+    report = infer_forced_bets(state, confirmed_blind_ratio=(1, 2))
 
     assert report["sb_derived"] is True
     assert state.sb_amount == 50
@@ -58,7 +58,7 @@ def test_forced_bets_derives_ante_and_generates_missing_ante_events() -> None:
         ),
     )
 
-    report = infer_forced_bets(state)
+    report = infer_forced_bets(state, allow_personal_ante_events=True)
 
     assert report["ante_derived"] is True
     assert state.ante_amount == 20
@@ -79,7 +79,7 @@ def test_forced_bets_derives_active_player_count_from_forced_math() -> None:
     state.active_player_count = None
     state.active_seats = set()
 
-    report = infer_forced_bets(state)
+    report = infer_forced_bets(state, allow_personal_ante_events=True)
 
     assert report["active_player_count_derived"] is True
     assert state.active_player_count == 4

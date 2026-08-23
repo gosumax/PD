@@ -104,7 +104,7 @@ def test_inference_layer_marks_direct_vs_delta_conflict() -> None:
     assert any(str(row.get("direct_event_type") or "") == "calls" for row in list(consistency.get("conflict_rows") or []))
 
 
-def test_inference_layer_derives_positions_and_actor_order_from_known_bb() -> None:
+def test_inference_layer_does_not_invent_sb_from_known_bb_and_active_seats() -> None:
     assembler = HandAssembler()
     seat_map = {1: "A", 2: "B", 3: "C"}
     events = [
@@ -119,10 +119,11 @@ def test_inference_layer_derives_positions_and_actor_order_from_known_bb() -> No
     order_report = dict(((hand.get("inference_layer") or {}).get("reports") or {}).get("positions_and_order") or {})
 
     assert int(state.get("bb_seat") or 0) == 2
-    assert int(state.get("sb_seat") or 0) == 1
-    assert int(state.get("button_seat") or 0) == 3
-    assert int(order_report.get("preflop_first_actor_seat") or 0) == 3
-    assert int(order_report.get("postflop_first_actor_seat") or 0) == 1
+    assert state.get("sb_seat") is None
+    assert state.get("button_seat") is None
+    assert order_report.get("preflop_order", [None])[0] == "C"
+    assert order_report.get("postflop_order") == []
+    assert order_report.get("source") == "canonical_hand_start_state"
 
 
 def test_inference_layer_tracks_investments_and_to_call() -> None:
@@ -149,7 +150,7 @@ def test_inference_layer_tracks_investments_and_to_call() -> None:
     assert int(((invested.get(3) or {}).get("preflop") or 0)) >= 100
 
 
-def test_inference_layer_bridges_table_anchors_and_derives_missing_blinds() -> None:
+def test_inference_layer_bridges_late_anchors_without_forking_locked_blinds() -> None:
     assembler = HandAssembler()
     seat_map = {1: "A", 2: "B", 3: "C"}
     events = [
@@ -180,9 +181,12 @@ def test_inference_layer_bridges_table_anchors_and_derives_missing_blinds() -> N
 
     assert int((layer.get("state") or {}).get("bb_seat") or 0) == 2
     assert int((layer.get("state") or {}).get("sb_seat") or 0) == 1
-    assert int(forced_report.get("forced_blind_events_added") or 0) >= 2
-    assert "posts_small_blind" in set(derived_types)
-    assert "posts_big_blind" in set(derived_types)
+    assert int(forced_report.get("forced_blind_events_added") or 0) == 0
+    assert "posts_small_blind" not in set(derived_types)
+    assert "posts_big_blind" not in set(derived_types)
+    assert forced_report["diagnostic_only"] is True
+    assert forced_report["competing_canonical_state_created"] is False
+    assert forced_report["late_state_rewrite_allowed"] is False
 
 
 def test_inference_layer_records_missing_and_conflicting_anchor_signals() -> None:

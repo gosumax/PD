@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 from copy import deepcopy
+import hashlib
 import json
 from pathlib import Path
 import sys
@@ -22,6 +23,8 @@ if str(ROOT) not in sys.path:
 
 from app.inference.table_anchors import extract_table_anchor_stream
 from app.models.frame_record import FrameResult
+from app.pipeline.complete_hand_record import enrich_complete_hand_records
+from app.pipeline.hand_history_renderer import render_hand_histories
 from app.poker.primary_betting import apply_primary_betting_reconstruction
 
 
@@ -37,6 +40,17 @@ def _dump(path: Path, payload: Any) -> None:
     )
 
 
+def _semantic_sha(payload: Any) -> str:
+    return hashlib.sha256(
+        json.dumps(
+            payload,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    ).hexdigest()
+
+
 def _event_line(event: Mapping[str, Any]) -> str:
     action = str(event.get("semantic_action") or "UNRESOLVED")
     if event.get("raise_to") is not None:
@@ -48,6 +62,74 @@ def _event_line(event: Mapping[str, Any]) -> str:
         f"{event.get('actor')}: {action} [{event.get('status')}; "
         f"sizing={event.get('sizing_candidate')}; stack_delta={event.get('stack_delta')}]"
     )
+
+
+def _action_reasoning_rows(
+    hand_label: str,
+    report: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    """Flatten every derived/missing slot into a reviewable smoke audit."""
+
+    rows: list[dict[str, Any]] = []
+    for event in report.get("events") or []:
+        if not isinstance(event, Mapping):
+            continue
+        provenance = str(event.get("provenance_status") or "DIRECT_PRIMARY")
+        if not provenance.startswith("DERIVED_"):
+            continue
+        rows.append(
+            {
+                "hand": hand_label,
+                "kind": "RESOLVED_ACTION",
+                "timestamp_sec": event.get("timestamp_sec"),
+                "source_frame_index": event.get("source_frame_index"),
+                "street": event.get("street"),
+                "actor": event.get("actor"),
+                "expected_actor": event.get("expected_actor"),
+                "current_bet": event.get("current_bet_before"),
+                "amount_owed": event.get("owed_before"),
+                "stack_before": event.get("stack_before"),
+                "stack_after": event.get("stack_after"),
+                "contribution_before": event.get("previous_street_contribution"),
+                "contribution_after": event.get("total_street_contribution"),
+                "candidate_actions_before": event.get("candidate_actions_before"),
+                "rejected_candidates": event.get("rejected_candidates"),
+                "surviving_candidate": event.get("surviving_candidate"),
+                "final_resolved_action": event.get("final_resolved_action") or event.get("semantic_action"),
+                "provenance_status": provenance,
+                "reason_codes": event.get("reason_codes"),
+                "subsequent_event_used_as_evidence": event.get("subsequent_event_used_as_evidence"),
+            }
+        )
+    for missing in report.get("waiting_states") or []:
+        if not isinstance(missing, Mapping) or bool(missing.get("resolved")):
+            continue
+        rows.append(
+            {
+                "hand": hand_label,
+                "kind": "MISSING_OR_REJECTED_ACTION",
+                "timestamp_sec": missing.get("timestamp_sec"),
+                "source_frame_index": missing.get("source_frame_index"),
+                "street": missing.get("street"),
+                "actor": missing.get("actor") or missing.get("expected_actor"),
+                "expected_actor": missing.get("expected_actor"),
+                "current_bet": missing.get("current_bet_before"),
+                "amount_owed": missing.get("owed_before"),
+                "stack_before": missing.get("certified_stack_before"),
+                "stack_after": missing.get("certified_stack_after"),
+                "contribution_before": missing.get("actor_contribution_before"),
+                "contribution_after": None,
+                "candidate_actions_before": missing.get("candidate_actions_before"),
+                "rejected_candidates": missing.get("rejected_candidates"),
+                "surviving_candidate": missing.get("surviving_candidates"),
+                "final_resolved_action": None,
+                "provenance_status": missing.get("provenance_status") or "UNRESOLVED",
+                "reason_codes": missing.get("reason_codes"),
+                "drop_reason": missing.get("drop_reason"),
+                "subsequent_event_used_as_evidence": missing.get("subsequent_event"),
+            }
+        )
+    return rows
 
 
 def build(
@@ -80,6 +162,7 @@ def build(
         or []
     )
     reconstructed_hands: list[dict[str, Any]] = []
+    production_hands: list[dict[str, Any]] = []
     for ordinal, original in enumerate(hands, start=1):
         hand = deepcopy(original)
         start_frame = int(hand.get("authoritative_epoch_start_frame") or 0)
@@ -97,6 +180,7 @@ def build(
             anchors=hand_rows,
             source_fps=source_fps,
         )
+        production_hands.append(hand)
         reconstructed_hands.append(
             {
                 "hand": f"H{ordinal}",
@@ -109,6 +193,38 @@ def build(
             }
         )
 
+    complete_hand_report = enrich_complete_hand_records(
+        production_hands,
+        frames,
+        authoritative_epochs=baseline.get("detected_hand_epochs") or [],
+    )
+    production_result = deepcopy(baseline.get("production_result") or {})
+    production_data = production_result.setdefault("data", {})
+    production_hand = production_data.setdefault("hand", {})
+    production_hand["assembled_hands"] = production_hands
+    production_hand["complete_hand_report"] = complete_hand_report
+    production_hand["hand_histories"] = [
+        render_hand_histories([hand]) for hand in production_hands
+    ]
+    production_hand["human_readable_hand_history"] = render_hand_histories(
+        production_hands
+    )
+    hand_semantic_hashes = [
+        str(hand.get("semantic_hash") or "") for hand in production_hands
+    ]
+    production_result["hand_semantic_sha256"] = _semantic_sha(
+        hand_semantic_hashes
+    )
+    production_result["semantic_sha256"] = _semantic_sha(
+        {
+            "primary_betting_events": [
+                hand.get("primary_betting_events") or []
+                for hand in production_hands
+            ],
+            "hand_semantic_hashes": hand_semantic_hashes,
+        }
+    )
+
     counter_keys = (
         "primary_actions_emitted",
         "actions_supported_by_sizing_and_stack",
@@ -117,6 +233,12 @@ def build(
         "inferred_folds",
         "inferred_checks",
         "unresolved_actions",
+        "unresolved_action_slots",
+        "contradicted_action_slots",
+        "direct_actions",
+        "derived_actions",
+        "contradicted_actions",
+        "rejected_illegal_actions",
         "actor_timeouts",
         "illegal_transitions",
         "duplicate_betting_events",
@@ -129,6 +251,8 @@ def build(
         "stack_roi_cheap_checks",
         "stack_ocr_calls",
         "stack_cache_reuse",
+        "sizing_candidates_quarantined",
+        "stack_evidence_quarantined",
     )
     totals = {
         key: sum(int((hand["report"] or {}).get(key) or 0) for hand in reconstructed_hands)
@@ -192,8 +316,17 @@ def build(
         "raw_stack_cache_reuse": raw_stack_cache_reuse,
     }
 
+    resolution_counts: dict[str, int] = {}
+    action_resolution_audit: list[dict[str, Any]] = []
+    for hand_row in reconstructed_hands:
+        for key, value in dict(hand_row["report"].get("resolution_counts") or {}).items():
+            resolution_counts[str(key)] = resolution_counts.get(str(key), 0) + int(value or 0)
+        action_resolution_audit.extend(
+            _action_reasoning_rows(str(hand_row["hand"]), hand_row["report"])
+        )
+
     payload = {
-        "schema_version": "primary-visual-math-smoke.v1",
+        "schema_version": "primary-visual-math-smoke.v2",
         "source_video": (baseline.get("video") or {}).get("video_path"),
         "hand_boundaries_source": "existing_authoritative_7_hand_epochs",
         "betting_source": "new_visual_math_primary_only",
@@ -205,6 +338,13 @@ def build(
             "math_contradicted_hands": 7,
         },
         "new_primary_totals": totals,
+        "resolution_counts": resolution_counts,
+        "action_resolution_audit": action_resolution_audit,
+        "api_calls": 0,
+        "production_result": production_result,
+        "detected_hand_epochs": deepcopy(
+            baseline.get("detected_hand_epochs") or []
+        ),
         "performance": performance,
         "table_anchor_timing": anchor_stream.get("timing"),
         "hands": reconstructed_hands,

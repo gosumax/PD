@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from collections import Counter
+from copy import deepcopy
 from difflib import SequenceMatcher
 import re
 import time
 from typing import Any, Dict, Iterable, List, Optional
 
 from app.models.frame_record import FrameResult
+from app.event_core import HandEpochAuthorityMode, HandEpochAuthorityStatus
 from app.models.hand_record import (
     ChatEvent,
     HandRecord,
@@ -18,7 +20,14 @@ from app.models.hand_record import (
 )
 from app.parsers.chat_parser import ChatParser
 from app.pipeline.hand_assembler import HandAssembler
+from app.pipeline.complete_hand_record import enrich_complete_hand_records
+from app.pipeline.hand_history_renderer import render_hand_histories, render_hand_history
 from app.inference.table_anchors import extract_table_anchor_stream
+from app.poker.identity_continuity import resolve_multi_hand_identity_continuity
+from app.poker.seat_timeline_evidence import (
+    SeatTimelineMode,
+    scope_seat_timeline_candidates,
+)
 
 
 def _event_get(event: Any, key: str, default: Any = None) -> Any:
@@ -111,6 +120,13 @@ def _normalize_semantic_actor(value: Any) -> str:
     return actor
 
 
+def _identity_actor_key(value: Any) -> str:
+    """Normalize identity only for exact chain-anchor equality."""
+
+    text = str(value or "").strip().casefold()
+    return "".join(re.findall(r"[\w]+", text, flags=re.UNICODE))
+
+
 def _alias_containment_score(actor_key: str, known_key: str) -> float:
     a = str(actor_key or "").strip()
     b = str(known_key or "").strip()
@@ -157,7 +173,9 @@ class HandAggregator:
         self.chat_parser = ChatParser()
         self.hand_assembler = HandAssembler()
         self._identity_binding_report: Dict[str, Any] = {}
+        self._identity_continuity_report: Dict[str, Any] = {}
         self._stack_aggregation_diagnostics: Dict[str, Any] = {}
+        self._epoch_membership_report: Dict[str, Any] = {}
 
     @staticmethod
     def _authoritative_identity_roster(
@@ -176,6 +194,28 @@ class HandAggregator:
             for seat, player in dict(preferred.get("roster") or {}).items()
             if _safe_int(seat) is not None and str(player or "").strip()
         }
+        roster.update({
+            int(seat): str(player).strip()
+            for seat, player in dict(
+                preferred.get("authoritative_roster") or {}
+            ).items()
+            if _safe_int(seat) is not None and str(player or "").strip()
+        })
+        for raw_seat, raw_identity in dict(
+            preferred.get("identity_by_seat") or {}
+        ).items():
+            seat = _safe_int(raw_seat)
+            detail = (
+                dict(raw_identity)
+                if isinstance(raw_identity, dict)
+                else {"actor": raw_identity, "status": "RESOLVED"}
+            )
+            if (
+                seat is not None
+                and str(detail.get("status") or "RESOLVED").upper() == "RESOLVED"
+                and str(detail.get("actor") or "").strip()
+            ):
+                roster[int(seat)] = str(detail["actor"]).strip()
         for raw_seat, raw_provenance in dict(
             preferred.get("provenance") or {}
         ).items():
@@ -192,12 +232,563 @@ class HandAggregator:
                 roster[int(seat)] = player
         return roster
 
+    @staticmethod
+    def _trusted_identity_chain_anchors(
+        supplied_epoch_values: Dict[str, Dict[str, Any]],
+    ) -> Dict[tuple[str, int, str, str], List[str]]:
+        """Return only existing production-authoritative identity contracts.
+
+        A plain ``roster`` value is deliberately insufficient: conditional
+        snapshots can retain local fallback nicknames there.  Trusted anchors
+        are limited to an explicit authoritative roster, an explicit
+        authoritative identity provenance, or reconciled snapshot identity
+        whose effective nickname source is already high-confidence.
+        """
+
+        anchors: Dict[tuple[str, int, str, str], List[str]] = {}
+
+        def add(
+            epoch_id: str,
+            seat: int,
+            actor: Any,
+            source_identity: str,
+            provenance: str,
+        ) -> None:
+            actor_key = _identity_actor_key(actor)
+            if not actor_key:
+                return
+            key = (epoch_id, int(seat), actor_key, source_identity)
+            rows = anchors.setdefault(key, [])
+            if provenance not in rows:
+                rows.append(provenance)
+
+        trusted_identity_provenance = {
+            "AUTHORITATIVE_CURRENT_EPOCH_ROSTER",
+            "HAND_START_SNAPSHOT_FROZEN_ROSTER",
+        }
+        for epoch_id, raw_values in supplied_epoch_values.items():
+            values = dict(raw_values or {})
+            source_identity = str(
+                values.get("source_identity") or "PokerDom:current-table"
+            ).strip()
+            identity_by_seat = dict(values.get("identity_by_seat") or {})
+
+            for raw_seat, raw_actor in dict(
+                values.get("authoritative_roster") or {}
+            ).items():
+                seat = _safe_int(raw_seat)
+                if seat is None:
+                    continue
+                identity = identity_by_seat.get(raw_seat)
+                if identity is None:
+                    identity = identity_by_seat.get(int(seat))
+                identity_detail = (
+                    dict(identity) if isinstance(identity, dict) else {}
+                )
+                if str(identity_detail.get("provenance") or "").upper().startswith(
+                    "DERIVED_"
+                ):
+                    continue
+                add(
+                    str(epoch_id),
+                    int(seat),
+                    raw_actor,
+                    source_identity,
+                    "AUTHORITATIVE_ROSTER",
+                )
+
+            for raw_seat, raw_identity in identity_by_seat.items():
+                seat = _safe_int(raw_seat)
+                identity = (
+                    dict(raw_identity)
+                    if isinstance(raw_identity, dict)
+                    else {"actor": raw_identity, "status": "RESOLVED"}
+                )
+                provenance = str(identity.get("provenance") or "").upper()
+                if (
+                    seat is None
+                    or str(identity.get("status") or "RESOLVED").upper()
+                    != "RESOLVED"
+                    or provenance not in trusted_identity_provenance
+                ):
+                    continue
+                add(
+                    str(epoch_id),
+                    int(seat),
+                    identity.get("actor"),
+                    source_identity,
+                    provenance,
+                )
+
+            for raw_seat, raw_provenance in dict(
+                values.get("provenance") or {}
+            ).items():
+                seat = _safe_int(raw_seat)
+                if seat is None:
+                    continue
+                effective = dict(dict(raw_provenance or {}).get("effective") or {})
+                nickname_source = str(
+                    effective.get("nickname_source") or ""
+                ).strip().upper()
+                if not nickname_source.endswith("_HIGH_CONFIDENCE"):
+                    continue
+                add(
+                    str(epoch_id),
+                    int(seat),
+                    effective.get("nickname"),
+                    source_identity,
+                    nickname_source,
+                )
+        return anchors
+
+    def _resolve_epoch_identity_continuity(
+        self,
+        frame_results: List[FrameResult],
+        *,
+        authoritative_epochs: Iterable[Dict[str, Any]],
+        epoch_production_values: Optional[Dict[str, Dict[str, Any]]],
+    ) -> Dict[str, Dict[str, Any]]:
+        """Build current/same-hand identity evidence, then bridge safe gaps."""
+
+        epoch_rows = list(authoritative_epochs or [])
+        supplied_epoch_values: Dict[str, Dict[str, Any]] = {
+            str(epoch): deepcopy(dict(values or {}))
+            for epoch, values in dict(epoch_production_values or {}).items()
+        }
+        had_supplied_epoch_values = bool(supplied_epoch_values)
+        for epoch in epoch_rows:
+            epoch_id = str(epoch.get("epoch_id") or "").strip()
+            if not epoch_id:
+                continue
+            source_identity = self._epoch_source_identity(epoch)
+            if not source_identity and epoch_id not in supplied_epoch_values:
+                continue
+            values = supplied_epoch_values.setdefault(epoch_id, {})
+            if source_identity:
+                values.setdefault("source_identity", source_identity)
+        trusted_chain_anchors = self._trusted_identity_chain_anchors(
+            supplied_epoch_values
+        )
+        epoch_values = {
+            epoch: deepcopy(values) for epoch, values in supplied_epoch_values.items()
+        }
+        for epoch in epoch_rows:
+            epoch_id = str(epoch.get("epoch_id") or "").strip()
+            if epoch_id:
+                # Cache-only/API-off production still has authoritative epoch
+                # boundaries and current-hand seat observations.  Seed an
+                # empty value record so the identity layer can derive from
+                # those local observations instead of becoming not-applicable
+                # merely because no remote snapshot manager exists.
+                epoch_values.setdefault(epoch_id, {})
+        report: Dict[str, Any] = {
+            "schema_version": "identity-continuity.v1",
+            "status": "not_applicable_no_authoritative_epochs",
+            "application_mode": "NOT_APPLICABLE",
+            "same_hand_stable_identities": 0,
+            "same_hand_candidate_rows": [],
+            "shadow_identity_candidates_not_applied": 0,
+            "derived_identity_candidates_total": 0,
+            "derived_identity_candidates_applied": 0,
+            "derived_identity_candidates_shadow_only": 0,
+            "derived_identity_candidates_blocked_no_chain_anchor": 0,
+            "derived_identity_candidates_blocked_transition": 0,
+            "derived_identity_candidates_blocked_conflict": 0,
+            "derived_identity_candidates_blocked_source_change": 0,
+            "applied_identity_rows": [],
+            "shadow_identity_rows": [],
+        }
+        if not epoch_rows:
+            self._identity_continuity_report = report
+            return epoch_values
+
+        ranges: List[tuple[str, int, Optional[int]]] = []
+        for epoch in epoch_rows:
+            epoch_id = str(epoch.get("epoch_id") or "").strip()
+            start = _safe_int(
+                dict(epoch.get("start_boundary") or {}).get("absolute_frame_index")
+            )
+            end = _safe_int(
+                dict(epoch.get("end_boundary") or {}).get("absolute_frame_index")
+            )
+            if epoch_id and start is not None and epoch_id in epoch_values:
+                ranges.append((epoch_id, int(start), end))
+        ranges.sort(key=lambda row: row[1])
+
+        def epoch_for_frame(frame_index: int) -> Optional[str]:
+            matches = [
+                epoch_id
+                for epoch_id, start, end in ranges
+                if frame_index >= start and (end is None or frame_index < end)
+            ]
+            return matches[0] if len(matches) == 1 else None
+
+        nickname_support: Dict[tuple[str, int], Counter[str]] = {}
+        nickname_display: Dict[tuple[str, int, str], Counter[str]] = {}
+        occupied: Dict[str, set[int]] = {epoch_id: set() for epoch_id, _, _ in ranges}
+        transitions: Dict[str, List[Dict[str, Any]]] = {
+            epoch_id: [] for epoch_id, _, _ in ranges
+        }
+        seen_transitions: set[tuple[Any, ...]] = set()
+
+        for epoch_id, _, _ in ranges:
+            preferred = epoch_values[epoch_id]
+            preferred["source_identity"] = str(
+                preferred.get("source_identity") or ""
+            )
+            occupied[epoch_id].update(
+                int(seat)
+                for seat in preferred.get("occupied_seats") or []
+                if _safe_int(seat) is not None
+            )
+            for raw_seat, raw_state in dict(
+                preferred.get("seat_states") or {}
+            ).items():
+                seat = _safe_int(raw_seat)
+                state = (
+                    str(dict(raw_state or {}).get("seat_state") or "")
+                    if isinstance(raw_state, dict)
+                    else str(raw_state or "")
+                )
+                if seat is not None and state.upper() == "SITOUT":
+                    occupied[epoch_id].add(int(seat))
+            occupied[epoch_id].difference_update(
+                int(seat)
+                for seat in preferred.get("empty_seats") or []
+                if _safe_int(seat) is not None
+            )
+            roster = self._authoritative_identity_roster(preferred)
+            identity_by_seat = dict(preferred.get("identity_by_seat") or {})
+            for seat, actor in roster.items():
+                identity_by_seat.setdefault(
+                    int(seat),
+                    {
+                        "seat": int(seat),
+                        "actor": actor,
+                        "status": "RESOLVED",
+                        "confidence": 1.0,
+                        "provenance": "AUTHORITATIVE_CURRENT_EPOCH_ROSTER",
+                    },
+                )
+                occupied[epoch_id].add(int(seat))
+            for raw_seat, raw_provenance in dict(
+                preferred.get("provenance") or {}
+            ).items():
+                seat = _safe_int(raw_seat)
+                effective = dict(dict(raw_provenance or {}).get("effective") or {})
+                if seat is not None and effective.get("occupied") is not False and (
+                    effective.get("occupied") is True
+                    or str(effective.get("nickname") or "").strip()
+                    or str(effective.get("seat_state") or "").upper() == "SITOUT"
+                ):
+                    occupied[epoch_id].add(int(seat))
+            preferred["identity_by_seat"] = identity_by_seat
+
+        for frame in frame_results:
+            frame_index = int(frame.parser_meta.frame_index)
+            epoch_id = epoch_for_frame(frame_index)
+            if epoch_id is None:
+                continue
+            observations: Dict[int, set[str]] = {}
+            for raw_seat, raw_actor in dict(frame.table_context.seat_map or {}).items():
+                seat = _safe_int(raw_seat)
+                actor = str(raw_actor or "").strip()
+                if seat is not None and actor:
+                    observations.setdefault(int(seat), set()).add(actor)
+                    occupied[epoch_id].add(int(seat))
+            for seat_info in frame.seats or []:
+                seat = _safe_int(seat_info.seat_no)
+                if seat is None:
+                    continue
+                actor = str(seat_info.nick or seat_info.nick_raw or "").strip()
+                if actor:
+                    observations.setdefault(int(seat), set()).add(actor)
+                if (
+                    actor
+                    or str(seat_info.seat_state or "").upper() == "SITOUT"
+                    or seat_info.seat_active
+                    or seat_info.in_hand is not None
+                ):
+                    occupied[epoch_id].add(int(seat))
+            for seat, actors in observations.items():
+                for actor in actors:
+                    key = self.chat_parser._normalize_nick_key(actor)
+                    if not key:
+                        continue
+                    nickname_support.setdefault((epoch_id, seat), Counter())[key] += 1
+                    nickname_display.setdefault((epoch_id, seat, key), Counter())[actor] += 1
+
+            for event in frame.table_context.chat_events or []:
+                event_type = str(event.get("event_type") or "").strip().lower()
+                if event_type not in {
+                    "player_left",
+                    "player_joined",
+                    "empty_seat",
+                    "seat_became_empty",
+                    "occupant_changed",
+                }:
+                    continue
+                transition = {
+                    "event_type": event_type,
+                    "seat": _safe_int(event.get("seat") or event.get("actor_seat")),
+                    "actor": str(event.get("actor") or event.get("nick_resolved") or "").strip() or None,
+                    "source_frame_index": frame_index,
+                }
+                marker = (
+                    epoch_id,
+                    event_type,
+                    transition["seat"],
+                    transition["actor"],
+                )
+                if marker not in seen_transitions:
+                    seen_transitions.add(marker)
+                    transitions[epoch_id].append(transition)
+
+        for epoch_id, _, _ in ranges:
+            preferred = epoch_values[epoch_id]
+            identity_by_seat = dict(preferred.get("identity_by_seat") or {})
+            candidates: Dict[int, tuple[str, str, int, int]] = {}
+            for (candidate_epoch, seat), counts in nickname_support.items():
+                if candidate_epoch != epoch_id or seat in identity_by_seat or not counts:
+                    continue
+                total = sum(counts.values())
+                key, support = counts.most_common(1)[0]
+                if support < 2 or support / max(1, total) < 0.8:
+                    continue
+                display = nickname_display[(epoch_id, seat, key)].most_common(1)[0][0]
+                candidates[seat] = (key, display, support, total)
+            keys_by_seat = {seat: row[0] for seat, row in candidates.items()}
+            for seat, (key, actor, support, total) in candidates.items():
+                if sum(1 for value in keys_by_seat.values() if value == key) != 1:
+                    continue
+                identity_by_seat[seat] = {
+                    "seat": seat,
+                    "actor": actor,
+                    "status": "RESOLVED",
+                    "confidence": float(support / total),
+                    "provenance": "DERIVED_SAME_HAND_STABLE_SEAT_OCCUPANT",
+                    "support_frames": int(support),
+                    "observed_frames": int(total),
+                }
+                report["same_hand_stable_identities"] += 1
+                report["same_hand_candidate_rows"].append(
+                    {
+                        "epoch": epoch_id,
+                        "seat": int(seat),
+                        "actor": actor,
+                        "confidence": float(support / total),
+                        "provenance": "DERIVED_SAME_HAND_STABLE_SEAT_OCCUPANT",
+                        "support_frames": int(support),
+                        "observed_frames": int(total),
+                    }
+                )
+            preferred["identity_by_seat"] = identity_by_seat
+            preferred["occupied_seats"] = sorted(occupied[epoch_id])
+
+        continuity = resolve_multi_hand_identity_continuity(
+            epoch_order=[epoch_id for epoch_id, _, _ in ranges],
+            epoch_production_values=epoch_values,
+            transitions_by_epoch=transitions,
+            max_gap_hands=4,
+        )
+        continuity_audit = dict(continuity.get("audit") or {})
+        resolved_continuity_values = {
+            str(epoch): deepcopy(dict(values or {}))
+            for epoch, values in dict(continuity.get("epoch_values") or {}).items()
+        }
+        report.update(continuity_audit)
+        candidate_rows = [
+            deepcopy(dict(row))
+            for row in continuity_audit.get("derived_rows") or []
+            if isinstance(row, dict)
+        ]
+        blocked_rows = [
+            dict(row)
+            for row in continuity_audit.get("blocked_rows") or []
+            if isinstance(row, dict)
+        ]
+        transition_reasons = {
+            "player_left",
+            "player_joined",
+            "occupant_changed",
+            "empty_seat",
+            "seat_became_empty",
+        }
+        conflict_reasons = {
+            "confident_different_nickname",
+            "same_actor_proven_in_different_seat",
+        }
+        report["derived_identity_candidates_total"] = int(
+            report.get("same_hand_stable_identities") or 0
+        ) + len(candidate_rows)
+        report["derived_identity_candidates_blocked_transition"] = sum(
+            str(row.get("reason") or "") in transition_reasons
+            for row in blocked_rows
+        )
+        report["derived_identity_candidates_blocked_conflict"] = sum(
+            str(row.get("reason") or "") in conflict_reasons for row in blocked_rows
+        )
+        report["derived_identity_candidates_blocked_source_change"] = sum(
+            str(row.get("reason") or "") == "source_identity_changed"
+            for row in blocked_rows
+        )
+
+        production_values = deepcopy(supplied_epoch_values)
+        for epoch_id, resolved_values in resolved_continuity_values.items():
+            if not str(resolved_values.get("source_identity") or "").strip():
+                continue
+            target_values = production_values.setdefault(epoch_id, {})
+            for field in (
+                "source_identity",
+                "occupied_seats",
+                "occupant_by_seat",
+                "occupant_continuity_contract",
+            ):
+                if field in resolved_values:
+                    target_values[field] = deepcopy(resolved_values[field])
+        applied_rows: List[Dict[str, Any]] = []
+        shadow_rows: List[Dict[str, Any]] = [
+            {**deepcopy(dict(row)), "application_status": "SHADOW_ONLY_SAME_HAND"}
+            for row in report.get("same_hand_candidate_rows") or []
+            if isinstance(row, dict)
+        ]
+        for candidate in candidate_rows:
+            target_epoch = str(candidate.get("epoch") or "").strip()
+            seat = _safe_int(candidate.get("seat"))
+            actor = str(candidate.get("actor") or "").strip()
+            actor_key = _identity_actor_key(actor)
+            source_identity = str(
+                candidate.get("source_identity") or "PokerDom:current-table"
+            ).strip()
+            source_epochs = [
+                str(epoch) for epoch in candidate.get("source_epochs") or []
+            ]
+            endpoint_rows: List[Dict[str, Any]] = []
+            for endpoint_epoch in source_epochs[:2]:
+                anchor_provenance = list(
+                    trusted_chain_anchors.get(
+                        (
+                            endpoint_epoch,
+                            int(seat) if seat is not None else -1,
+                            actor_key,
+                            source_identity,
+                        ),
+                        [],
+                    )
+                )
+                endpoint_rows.append(
+                    {
+                        "epoch": endpoint_epoch,
+                        "seat": seat,
+                        "actor": actor or None,
+                        "source_identity": source_identity,
+                        "trusted": bool(anchor_provenance),
+                        "provenance": anchor_provenance,
+                    }
+                )
+            trusted_endpoints = [row for row in endpoint_rows if row["trusted"]]
+            anchor_provenance = list(
+                dict.fromkeys(
+                    provenance
+                    for row in trusted_endpoints
+                    for provenance in row["provenance"]
+                )
+            )
+            anchor_epochs = [str(row["epoch"]) for row in trusted_endpoints]
+            evidence_row = {
+                **deepcopy(candidate),
+                "anchor_left": endpoint_rows[0] if endpoint_rows else None,
+                "anchor_right": endpoint_rows[1] if len(endpoint_rows) > 1 else None,
+                "anchor_provenance": anchor_provenance,
+                "anchor_epochs": anchor_epochs,
+            }
+            if (
+                not target_epoch
+                or seat is None
+                or not actor_key
+                or not trusted_endpoints
+            ):
+                evidence_row["application_status"] = "SHADOW_ONLY_NO_CHAIN_ANCHOR"
+                shadow_rows.append(evidence_row)
+                continue
+
+            target_values = production_values.setdefault(target_epoch, {})
+            existing_identities = deepcopy(
+                dict(target_values.get("identity_by_seat") or {})
+            )
+            existing = existing_identities.get(int(seat))
+            if existing is None:
+                existing = existing_identities.get(str(int(seat)))
+            existing_actor = (
+                str(dict(existing).get("actor") or "").strip()
+                if isinstance(existing, dict)
+                else str(existing or "").strip()
+            )
+            if existing_actor and _identity_actor_key(existing_actor) != actor_key:
+                evidence_row["application_status"] = "SHADOW_ONLY_CONFLICT"
+                shadow_rows.append(evidence_row)
+                report["derived_identity_candidates_blocked_conflict"] += 1
+                continue
+
+            identity = {
+                key: deepcopy(value)
+                for key, value in candidate.items()
+                if key != "epoch"
+            }
+            identity["anchor_epochs"] = anchor_epochs
+            identity["anchor_provenance"] = anchor_provenance
+            existing_identities[int(seat)] = identity
+            target_values["identity_by_seat"] = existing_identities
+            target_values.setdefault("source_identity", source_identity)
+            evidence_row["application_status"] = "APPLIED_CHAIN_SCOPED"
+            applied_rows.append(evidence_row)
+
+        report["derived_identity_candidates_applied"] = len(applied_rows)
+        report["derived_identity_candidates_shadow_only"] = len(shadow_rows)
+        report["derived_identity_candidates_blocked_no_chain_anchor"] = sum(
+            str(row.get("application_status") or "")
+            == "SHADOW_ONLY_NO_CHAIN_ANCHOR"
+            for row in shadow_rows
+        )
+        report["shadow_identity_candidates_not_applied"] = len(shadow_rows)
+        report["applied_identity_rows"] = applied_rows
+        report["shadow_identity_rows"] = shadow_rows
+        report["derived_rows"] = applied_rows
+        report["identities_upgraded_backward_from_future_hand"] = len(applied_rows)
+        report["unresolved_identities"] = sum(
+            len(
+                occupied[epoch_id]
+                - set(
+                    self._authoritative_identity_roster(
+                        dict(production_values.get(epoch_id) or {})
+                    )
+                )
+            )
+            for epoch_id, _, _ in ranges
+        )
+        if applied_rows:
+            report["status"] = "applied_chain_scoped"
+            report["application_mode"] = "CHAIN_SCOPED_AUTHORITATIVE_ANCHORS"
+        else:
+            report["status"] = (
+                "shadow_no_authoritative_snapshot_values"
+                if not had_supplied_epoch_values
+                else "shadow_no_chain_authority"
+            )
+            report["application_mode"] = "SHADOW_ONLY"
+        self._identity_continuity_report = report
+        return production_values
+
     def aggregate_frames(
         self,
         frame_results: List[FrameResult],
         *,
         authoritative_epochs: Optional[Iterable[Dict[str, Any]]] = None,
+        hand_epoch_mode: HandEpochAuthorityMode | str = HandEpochAuthorityMode.OFF,
         epoch_production_values: Optional[Dict[str, Dict[str, Dict[int, Any]]]] = None,
+        seat_timeline_candidates: Optional[Iterable[Dict[str, Any]]] = None,
+        seat_timeline_mode: SeatTimelineMode | str = SeatTimelineMode.OFF,
+        seat_timeline_source_fps: Optional[float] = None,
     ) -> HandRecord:
         if not frame_results:
             return HandRecord()
@@ -206,20 +797,34 @@ class HandAggregator:
         record = HandRecord()
         record.frame_refs = [fr.parser_meta.image_path for fr in frame_results if fr.parser_meta.image_path]
 
+        parsed_epoch_mode = (
+            hand_epoch_mode
+            if isinstance(hand_epoch_mode, HandEpochAuthorityMode)
+            else HandEpochAuthorityMode(str(hand_epoch_mode).strip().upper())
+        )
+        authoritative_epoch_rows = list(authoritative_epochs or [])
+        epoch_production_values = self._resolve_epoch_identity_continuity(
+            frame_results,
+            authoritative_epochs=authoritative_epoch_rows,
+            epoch_production_values=epoch_production_values,
+        )
+
         self._identity_binding_report = self._bind_action_occurrences_to_epoch_identity(
             frame_results,
-            authoritative_epochs=authoritative_epochs,
+            authoritative_epochs=authoritative_epoch_rows,
             epoch_production_values=epoch_production_values,
         )
 
         merge_started = time.perf_counter()
         canonical_events = self._merge_canonical_events(
             frame_results,
-            authoritative_epochs=authoritative_epochs,
+            authoritative_epochs=authoritative_epoch_rows,
+            hand_epoch_mode=parsed_epoch_mode,
         )
         canonical_events = self._assign_authoritative_epoch_membership(
             canonical_events,
-            authoritative_epochs=authoritative_epochs,
+            authoritative_epochs=authoritative_epoch_rows,
+            hand_epoch_mode=parsed_epoch_mode,
         )
         merge_elapsed = time.perf_counter() - merge_started
         record.canonical_events = canonical_events
@@ -238,6 +843,34 @@ class HandAggregator:
         table_anchor_stream = extract_table_anchor_stream(frame_results)
         table_anchor_elapsed = time.perf_counter() - table_anchor_started
 
+        parsed_seat_timeline_mode = (
+            seat_timeline_mode
+            if isinstance(seat_timeline_mode, SeatTimelineMode)
+            else SeatTimelineMode.from_value(seat_timeline_mode)
+        )
+        if parsed_seat_timeline_mode is SeatTimelineMode.OFF:
+            scoped_seat_timeline = []
+            seat_timeline_scope_report = {
+                "schema_version": "seat-timeline-scope.v1",
+                "mode": "off",
+                "input_candidates": 0,
+                "scoped_candidates": 0,
+                "boundary_safe": 0,
+                "actor_resolved": 0,
+                "rejection_reasons": {},
+                "authoritative_epochs": len(authoritative_epoch_rows),
+            }
+        else:
+            scoped_seat_timeline, seat_timeline_scope_report = (
+                scope_seat_timeline_candidates(
+                    list(seat_timeline_candidates or []),
+                    frame_results=frame_results,
+                    authoritative_epochs=authoritative_epoch_rows,
+                    epoch_production_values=epoch_production_values,
+                )
+            )
+            seat_timeline_scope_report["mode"] = parsed_seat_timeline_mode.value
+
         hand_assembly_started = time.perf_counter()
         assembly_bundle = self.hand_assembler.assemble(
             canonical_events,
@@ -246,6 +879,10 @@ class HandAggregator:
             room="PokerDom",
             table_anchor_stream=table_anchor_stream,
             epoch_production_values=epoch_production_values,
+            hand_epoch_mode=parsed_epoch_mode,
+            seat_timeline_candidates=scoped_seat_timeline,
+            seat_timeline_mode=parsed_seat_timeline_mode,
+            seat_timeline_source_fps=seat_timeline_source_fps,
         )
         hand_assembly_elapsed = time.perf_counter() - hand_assembly_started
         record.assembled_hands = list(assembly_bundle.get("hands") or [])
@@ -279,17 +916,43 @@ class HandAggregator:
             self._to_chat_event_model(ev, idx) for idx, ev in enumerate(canonical_events)
         ]
         record.hand_assembly_report = dict(assembly_bundle.get("report") or {})
+        if parsed_seat_timeline_mode is not SeatTimelineMode.OFF:
+            record.hand_assembly_report["seat_timeline_scope"] = dict(
+                seat_timeline_scope_report
+            )
         if self._identity_binding_report:
             record.hand_assembly_report["identity_binding"] = dict(
                 self._identity_binding_report
+            )
+        if self._identity_continuity_report:
+            record.hand_assembly_report["identity_continuity"] = dict(
+                self._identity_continuity_report
             )
         if self._stack_aggregation_diagnostics:
             record.hand_assembly_report["starting_stack_aggregation"] = dict(
                 self._stack_aggregation_diagnostics
             )
+        if self._epoch_membership_report:
+            record.hand_assembly_report["hand_epoch_membership"] = dict(
+                self._epoch_membership_report
+            )
         line_classification_report = self._aggregate_chat_line_classification(frame_results)
         if line_classification_report:
             record.hand_assembly_report["chat_line_classification"] = line_classification_report
+
+        complete_hand_report = enrich_complete_hand_records(
+            record.assembled_hands,
+            frame_results,
+            authoritative_epochs=authoritative_epoch_rows,
+        )
+        record.complete_hand_report = complete_hand_report
+        record.hand_histories = [
+            render_hand_history(hand) for hand in record.assembled_hands
+        ]
+        record.human_readable_hand_history = render_hand_histories(
+            record.assembled_hands
+        ) if record.assembled_hands else ""
+        record.hand_assembly_report["complete_hand_enrichment"] = complete_hand_report
 
         runtime_timing = dict(record.hand_assembly_report.get("runtime_timing") or {})
         table_anchor_timing = dict(table_anchor_stream.get("timing") or {})
@@ -351,6 +1014,10 @@ class HandAggregator:
             "attempted_ante_occurrences": 0,
             "recovered_ante_occurrences": 0,
             "upgraded_existing_occurrences": 0,
+            "actor_identity_upgrades": 0,
+            "seat_substitutions": 0,
+            "cross_epoch_unsafe_bindings": 0,
+            "occurrence_parse_errors": 0,
             "unresolved_action_occurrences": 0,
             "unresolved_ante_occurrences": 0,
             "rejection_reasons": {},
@@ -416,24 +1083,49 @@ class HandAggregator:
                     if message_index < len(occurrence_ids)
                     else ""
                 )
-                raw_rows = self.chat_parser.parse_action_occurrences(
-                    [str(message)],
-                    known_nicks_map={},
-                    occurrence_ids=[occurrence_id],
-                )
                 occurrence_family = "action"
-                if not raw_rows:
-                    raw_rows = [
-                        row
-                        for row in self.chat_parser.parse_chip_occurrences(
-                            [str(message)],
-                            known_nicks_map={},
-                            occurrence_ids=[occurrence_id],
+                try:
+                    raw_rows = self.chat_parser.parse_action_occurrences(
+                        [str(message)],
+                        known_nicks_map={},
+                        occurrence_ids=[occurrence_id],
+                    )
+                    if not raw_rows:
+                        raw_rows = [
+                            row
+                            for row in self.chat_parser.parse_chip_occurrences(
+                                [str(message)],
+                                known_nicks_map={},
+                                occurrence_ids=[occurrence_id],
+                            )
+                            if str(row.get("event_type") or "").strip().lower()
+                            == "posts_ante"
+                        ]
+                        occurrence_family = "ante"
+                except (IndexError, KeyError, TypeError, ValueError) as exc:
+                    # Identity enrichment may not remove a retained physical
+                    # occurrence or abort the hand.  Keep malformed late-
+                    # reparse candidates unresolved and report them explicitly.
+                    report["occurrence_parse_errors"] += 1
+                    reasons = dict(report["rejection_reasons"])
+                    reason = f"occurrence_reparse_error:{type(exc).__name__}"
+                    reasons[reason] = int(reasons.get(reason) or 0) + 1
+                    report["rejection_reasons"] = reasons
+                    if len(report["examples"]) < 20:
+                        report["examples"].append(
+                            {
+                                "source_frame_index": frame_index,
+                                "epoch_id": epoch_id,
+                                "raw_actor_text": None,
+                                "resolved_actor_identity": None,
+                                "resolved_actor_seat": None,
+                                "identity_resolution_source": None,
+                                "competing_candidates": sorted(roster.values()),
+                                "rejection_reason": reason,
+                                "occurrence_id": occurrence_id or None,
+                            }
                         )
-                        if str(row.get("event_type") or "").strip().lower()
-                        == "posts_ante"
-                    ]
-                    occurrence_family = "ante"
+                    continue
                 if not raw_rows:
                     continue
                 attempted_key = f"attempted_{occurrence_family}_occurrences"
@@ -533,9 +1225,47 @@ class HandAggregator:
                         existing_index = equivalent_indices[0]
                 if existing_index is not None:
                     previous = dict(existing[existing_index])
+                    previous_seat = _safe_int(
+                        previous.get("actor_seat") or previous.get("seat")
+                    )
+                    if (
+                        previous_seat is not None
+                        and actor_seat is not None
+                        and int(previous_seat) != int(actor_seat)
+                    ):
+                        report["seat_substitutions"] += 1
+                        reasons = dict(report["rejection_reasons"])
+                        reasons["conflicting_physical_seat"] = int(
+                            reasons.get("conflicting_physical_seat") or 0
+                        ) + 1
+                        report["rejection_reasons"] = reasons
+                        continue
+                    physical_conflict = next(
+                        (
+                            key
+                            for key in ("event_type", "amount", "street")
+                            if previous.get(key) is not None
+                            and parsed.get(key) is not None
+                            and previous.get(key) != parsed.get(key)
+                        ),
+                        None,
+                    )
+                    if physical_conflict is not None:
+                        reasons = dict(report["rejection_reasons"])
+                        reason = f"conflicting_physical_{physical_conflict}"
+                        reasons[reason] = int(reasons.get(reason) or 0) + 1
+                        report["rejection_reasons"] = reasons
+                        continue
+                    previous_actor = str(
+                        previous.get("actor")
+                        or previous.get("nick_resolved")
+                        or ""
+                    ).strip()
                     previous.update(parsed)
                     existing[existing_index] = previous
                     report["upgraded_existing_occurrences"] += 1
+                    if previous_actor != actor:
+                        report["actor_identity_upgrades"] += 1
                 else:
                     existing.append(parsed)
                     if occurrence_id:
@@ -576,13 +1306,9 @@ class HandAggregator:
         )
         for hand in hands:
             epoch_id = str(hand.get("authoritative_epoch_id") or "")
-            roster = {
-                int(seat): str(player)
-                for seat, player in dict(
-                    (epoch_production_values.get(epoch_id) or {}).get("roster") or {}
-                ).items()
-                if str(player or "").strip()
-            }
+            roster = HandAggregator._authoritative_identity_roster(
+                dict(epoch_production_values.get(epoch_id) or {})
+            )
             for section in event_sections:
                 for event in hand.get(section) or []:
                     if event.get("inferred"):
@@ -619,6 +1345,10 @@ class HandAggregator:
                     resolved = (seat, roster[seat])
             if resolved is not None:
                 seat, actor = resolved
+                existing_seat = _safe_int(row.get("actor_seat") or row.get("seat"))
+                if existing_seat is not None and int(existing_seat) != int(seat):
+                    output.append(row)
+                    continue
                 previous = str(row.get("nick_resolved") or "").strip() or None
                 row["local_nick_resolved"] = previous
                 row["nick_resolved"] = actor
@@ -673,10 +1403,17 @@ class HandAggregator:
         events: Iterable[Dict[str, Any]],
         *,
         authoritative_epochs: Optional[Iterable[Dict[str, Any]]],
+        hand_epoch_mode: HandEpochAuthorityMode | str = HandEpochAuthorityMode.OFF,
+        update_report: bool = True,
     ) -> List[Dict[str, Any]]:
-        """Attach accepted HandEpoch membership using [start, next_start) frames."""
+        """Attach exactly-one HandEpoch membership using fail-closed ranges."""
 
         rows = [dict(row) for row in events if isinstance(row, dict)]
+        parsed_mode = (
+            hand_epoch_mode
+            if isinstance(hand_epoch_mode, HandEpochAuthorityMode)
+            else HandEpochAuthorityMode(str(hand_epoch_mode).strip().upper())
+        )
         epochs: List[Dict[str, Any]] = []
         for raw_epoch in list(authoritative_epochs or []):
             if not isinstance(raw_epoch, dict):
@@ -697,38 +1434,132 @@ class HandAggregator:
                     "epoch_id": epoch_id,
                     "start_frame": int(start_frame),
                     "end_frame": None if end_frame is None else int(end_frame),
+                    "source_identity": self._epoch_source_identity(raw_epoch),
                     "partial": bool(start_boundary.get("partial", raw_epoch.get("start_partial", False))),
                     "ordinal": _safe_int(raw_epoch.get("sequence_ordinal", raw_epoch.get("ordinal"))),
                 }
             )
         epochs.sort(key=lambda row: (int(row["start_frame"]), int(row.get("ordinal") or 0)))
-        if not epochs:
-            return rows
+        duplicate_epoch_ids = len(epochs) - len(
+            {str(row["epoch_id"]) for row in epochs}
+        )
+        range_conflicts = 0
+        for index, epoch in enumerate(epochs):
+            next_start = (
+                int(epochs[index + 1]["start_frame"])
+                if index + 1 < len(epochs)
+                else None
+            )
+            explicit_end = _safe_int(epoch.get("end_frame"))
+            if next_start is not None and next_start <= int(epoch["start_frame"]):
+                range_conflicts += 1
+            if (
+                next_start is not None
+                and explicit_end is not None
+                and explicit_end > next_start
+            ):
+                range_conflicts += 1
+            epoch["effective_end_frame"] = (
+                min(explicit_end, next_start)
+                if explicit_end is not None and next_start is not None
+                else explicit_end
+                if explicit_end is not None
+                else next_start
+            )
+
+        report: Dict[str, Any] = {
+            "schema_version": "hand-epoch-membership.v1",
+            "mode": parsed_mode.value,
+            "authority_provenance": (
+                HandEpochAuthorityStatus.AUTHORITATIVE_HANDEPOCH.value
+                if parsed_mode is HandEpochAuthorityMode.AUTHORITATIVE_HANDEPOCH
+                else HandEpochAuthorityStatus.LEGACY_DIAGNOSTIC.value
+            ),
+            "authoritative_epochs_total": len(epochs),
+            "events_total": len(rows),
+            "events_resolved": 0,
+            "events_boundary_unresolved": 0,
+            "conflicting_memberships": 0,
+            "duplicate_epoch_ids": int(duplicate_epoch_ids),
+            "epoch_range_conflicts": int(range_conflicts),
+            "legacy_fallback_promoted_to_authority": 0,
+        }
 
         for row in rows:
             source_frame = _safe_int(row.get("_source_frame_index"))
-            if source_frame is None:
-                continue
-            membership = next(
-                (
-                    epoch
-                    for epoch in reversed(epochs)
-                    if int(source_frame) >= int(epoch["start_frame"])
-                    and (
-                        epoch.get("end_frame") is None
-                        or int(source_frame) < int(epoch["end_frame"])
-                    )
-                ),
-                None,
+            matches = [
+                epoch
+                for epoch in epochs
+                if source_frame is not None
+                and int(source_frame) >= int(epoch["start_frame"])
+                and (
+                    epoch.get("effective_end_frame") is None
+                    or int(source_frame) < int(epoch["effective_end_frame"])
+                )
+            ]
+            structural_epoch_conflict = bool(
+                parsed_mode is HandEpochAuthorityMode.AUTHORITATIVE_HANDEPOCH
+                and (duplicate_epoch_ids or range_conflicts)
             )
-            if membership is None:
+            if structural_epoch_conflict:
+                matches = []
+                report["conflicting_memberships"] += 1
+            if len(matches) != 1:
+                if len(matches) > 1:
+                    report["conflicting_memberships"] += 1
+                if parsed_mode is HandEpochAuthorityMode.AUTHORITATIVE_HANDEPOCH:
+                    for key in (
+                        "authoritative_epoch_id",
+                        "authoritative_epoch_start_frame",
+                        "authoritative_epoch_end_frame",
+                        "authoritative_epoch_partial",
+                        "authoritative_epoch_ordinal",
+                    ):
+                        row.pop(key, None)
+                    row["hand_epoch_authority_status"] = (
+                        HandEpochAuthorityStatus.BOUNDARY_UNRESOLVED.value
+                    )
+                    row["hand_epoch_authority_reason"] = (
+                        "conflicting_authoritative_epoch_ranges"
+                        if structural_epoch_conflict
+                        else
+                        "conflicting_authoritative_epoch_membership"
+                        if matches
+                        else "event_outside_resolved_authoritative_epoch"
+                    )
+                    report["events_boundary_unresolved"] += 1
                 continue
+            membership = matches[0]
             row["authoritative_epoch_id"] = str(membership["epoch_id"])
             row["authoritative_epoch_start_frame"] = int(membership["start_frame"])
-            row["authoritative_epoch_end_frame"] = membership.get("end_frame")
+            row["authoritative_epoch_end_frame"] = membership.get(
+                "effective_end_frame"
+            )
             row["authoritative_epoch_partial"] = bool(membership.get("partial"))
             row["authoritative_epoch_ordinal"] = membership.get("ordinal")
+            row["hand_epoch_authority_status"] = (
+                HandEpochAuthorityStatus.AUTHORITATIVE_HANDEPOCH.value
+            )
+            row["hand_epoch_source_identity"] = membership.get("source_identity")
+            report["events_resolved"] += 1
+        if update_report:
+            self._epoch_membership_report = report
         return rows
+
+    @staticmethod
+    def _epoch_source_identity(epoch: Dict[str, Any]) -> Optional[str]:
+        table = dict(epoch.get("table_identity") or {})
+        source_id = str(
+            table.get("source_id")
+            or dict(epoch.get("start_boundary") or {}).get("source_id")
+            or ""
+        ).strip()
+        table_id = str(
+            table.get("table_id")
+            or dict(epoch.get("start_boundary") or {}).get("table_id")
+            or ""
+        ).strip()
+        return f"{source_id}|{table_id}" if source_id and table_id else None
 
     def _aggregate_chat_line_classification(self, frame_results: Iterable[FrameResult]) -> Dict[str, Any]:
         out: Dict[str, Any] = {
@@ -793,6 +1624,7 @@ class HandAggregator:
         frame_results: Iterable[FrameResult],
         *,
         authoritative_epochs: Optional[Iterable[Dict[str, Any]]] = None,
+        hand_epoch_mode: HandEpochAuthorityMode | str = HandEpochAuthorityMode.OFF,
     ) -> List[Dict[str, Any]]:
         merged: List[Dict[str, Any]] = []
         last_seen_frame: Dict[tuple, int] = {}
@@ -835,6 +1667,8 @@ class HandAggregator:
                     row = self._assign_authoritative_epoch_membership(
                         [row],
                         authoritative_epochs=epoch_rows,
+                        hand_epoch_mode=hand_epoch_mode,
+                        update_report=False,
                     )[0]
                 hand_id = str(row.get("hand_id") or "").strip()
                 epoch_key = str(row.get("authoritative_epoch_id") or "").strip()

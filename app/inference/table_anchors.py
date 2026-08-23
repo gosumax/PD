@@ -452,6 +452,13 @@ def _snapshot_signature(snapshot: Mapping[str, Any], frame_key: str) -> Tuple[An
             if _safe_int(k) is not None
         )
     )
+    table_event_ids = tuple(
+        sorted(
+            str(row.get("occurrence_id") or row.get("event_type") or "")
+            for row in list(snapshot.get("table_visual_events") or [])
+            if isinstance(row, Mapping)
+        )
+    )
     return (
         str(frame_key),
         str(snapshot.get("street") or ""),
@@ -462,6 +469,7 @@ def _snapshot_signature(snapshot: Mapping[str, Any], frame_key: str) -> Tuple[An
         bet_map,
         active_map,
         cards_map,
+        table_event_ids,
     )
 
 
@@ -1163,6 +1171,10 @@ def _build_snapshot_from_frame(
         "sb_confidence": 0.0,
         "street": None,
         "street_confidence": 0.0,
+        "physical_board_street": None,
+        "board_confidence": 0.0,
+        "board_source": None,
+        "board_slots": {},
         "current_pot": None,
         "pot_confidence": 0.0,
         "pot_top_raw_text": "",
@@ -1195,10 +1207,13 @@ def _build_snapshot_from_frame(
         "stack_changed_by_seat": {},
         "stack_ocr_ran_by_seat": {},
         "stack_cache_reused_by_seat": {},
+        "seat_state_by_seat": {},
+        "seat_status_evidence_by_seat": {},
         "cards_present_by_seat": {},
         "cards_present_confidence_by_seat": {},
         "active_seat_signals": {},
         "showdown_overlay_observations": [],
+        "table_visual_events": [],
         "issues": [],
         "skip_reasons": [],
         "gating": {
@@ -1218,6 +1233,26 @@ def _build_snapshot_from_frame(
         row.model_dump() if hasattr(row, "model_dump") else dict(row)
         for row in list(getattr(frame, "showdown_overlays", []) or [])
     ]
+    snapshot["table_visual_events"] = [
+        row.model_dump() if hasattr(row, "model_dump") else dict(row)
+        for row in list(getattr(table_context, "table_visual_events", []) or [])
+        if hasattr(row, "model_dump") or isinstance(row, Mapping)
+    ]
+    physical_board_street = str(
+        getattr(table_context, "physical_board_street", "") or ""
+    ).strip().lower()
+    if physical_board_street in {"preflop", "flop", "turn", "river"}:
+        snapshot["physical_board_street"] = physical_board_street
+    snapshot["board_confidence"] = float(
+        _safe_float(getattr(table_context, "board_confidence", None)) or 0.0
+    )
+    snapshot["board_source"] = (
+        str(getattr(table_context, "board_source", "") or "").strip()
+        or None
+    )
+    snapshot["board_slots"] = deepcopy(
+        dict(getattr(table_context, "board_slots", {}) or {})
+    )
     for seat_no, delta in dict(action_bet_debug.get("delta_by_seat") or {}).items():
         seat_idx = _safe_int(seat_no)
         value = _safe_float(delta)
@@ -1337,6 +1372,11 @@ def _build_snapshot_from_frame(
         seat_no = _safe_int(getattr(seat, "seat_no", None))
         if seat_no is None:
             continue
+        seat_state = str(getattr(seat, "seat_state", "ACTIVE") or "ACTIVE").upper()
+        snapshot["seat_state_by_seat"][int(seat_no)] = seat_state
+        status_evidence = dict(getattr(seat, "sitout_evidence", {}) or {})
+        if status_evidence:
+            snapshot["seat_status_evidence_by_seat"][int(seat_no)] = status_evidence
         stack_value = _safe_int(getattr(seat, "stack_chips", None))
         stack_trusted = bool(getattr(seat, "stack_trusted", False))
         if stack_value is not None and stack_value >= 0 and stack_trusted:
@@ -1350,6 +1390,10 @@ def _build_snapshot_from_frame(
         }:
             snapshot["stack_observation_state_by_seat"][int(seat_no)] = (
                 "STACK_OVERLAY_CONTAMINATED"
+            )
+        elif seat_state == "SITOUT":
+            snapshot["stack_observation_state_by_seat"][int(seat_no)] = (
+                "STACK_SITOUT"
             )
         elif getattr(seat, "stack_visible", None) is False:
             snapshot["stack_observation_state_by_seat"][int(seat_no)] = "STACK_OCCLUDED"

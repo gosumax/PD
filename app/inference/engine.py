@@ -1053,7 +1053,13 @@ def _build_deep_path_precheck(
 
 def _build_initial_state(hand: Dict[str, Any]) -> HandInferenceState:
     bridge_state = dict(hand.get("inference_bridge_state") or {})
-    seat_map = {int(k): str(v) for k, v in dict(hand.get("seat_map") or {}).items() if str(v or "").strip()}
+    canonical_start = (
+        dict(hand.get("canonical_hand_start_state") or {})
+        if isinstance(hand.get("canonical_hand_start_state"), dict)
+        else {}
+    )
+    seat_map_source = canonical_start.get("seat_to_player") or hand.get("seat_map") or {}
+    seat_map = {int(k): str(v) for k, v in dict(seat_map_source).items() if str(v or "").strip()}
     bridge_seat_map = {
         int(k): str(v)
         for k, v in dict(bridge_state.get("seat_to_player") or {}).items()
@@ -1065,7 +1071,15 @@ def _build_initial_state(hand: Dict[str, Any]) -> HandInferenceState:
         for seat_no, player in bridge_seat_map.items():
             seat_map.setdefault(int(seat_no), str(player))
 
-    active_names = [str(p) for p in list(hand.get("active_players_at_hand_start") or []) if str(p or "").strip()]
+    active_names = [
+        str(p)
+        for p in list(
+            canonical_start.get("active_players")
+            or hand.get("active_players_at_hand_start")
+            or []
+        )
+        if str(p or "").strip()
+    ]
     active_seats = [seat for seat, name in seat_map.items() if name in set(active_names)]
     if not active_seats:
         active_seats = sorted(seat_map.keys())
@@ -1081,15 +1095,27 @@ def _build_initial_state(hand: Dict[str, Any]) -> HandInferenceState:
             active_seats = list(bridged_active)
 
     blinds = dict(hand.get("blinds") or {})
-    sb_amount = _safe_int(blinds.get("small_blind"))
-    bb_amount = _safe_int(blinds.get("big_blind"))
-    ante_amount = _safe_int(hand.get("ante"))
+    sb_amount = _safe_int((canonical_start.get("small_blind") or {}).get("amount"))
+    bb_amount = _safe_int((canonical_start.get("big_blind") or {}).get("amount"))
+    ante_amount = _safe_int((canonical_start.get("ante") or {}).get("unit_amount"))
+    if sb_amount is None:
+        sb_amount = _safe_int(blinds.get("small_blind"))
+    if bb_amount is None:
+        bb_amount = _safe_int(blinds.get("big_blind"))
+    if ante_amount is None:
+        ante_amount = _safe_int(hand.get("ante"))
     if sb_amount is None:
         sb_amount = _safe_int(bridge_state.get("sb_amount"))
     if bb_amount is None:
         bb_amount = _safe_int(bridge_state.get("bb_amount"))
 
-    forced_rows = [row for row in list(hand.get("forced_bets") or []) if isinstance(row, dict)]
+    forced_rows = [
+        row
+        for row in list(
+            canonical_start.get("forced_bets") or hand.get("forced_bets") or []
+        )
+        if isinstance(row, dict)
+    ]
     start_pot = 0
     has_start_pot = False
     for row in forced_rows:
@@ -1107,8 +1133,17 @@ def _build_initial_state(hand: Dict[str, Any]) -> HandInferenceState:
         seat_to_player=seat_map,
         active_seats=active_seats,
         folded_seats=[],
-        sb_seat=_safe_int(bridge_state.get("sb_seat")),
-        bb_seat=_safe_int(bridge_state.get("bb_seat")),
+        button_seat=_safe_int(canonical_start.get("button_seat")),
+        sb_seat=(
+            _safe_int((canonical_start.get("small_blind") or {}).get("seat"))
+            if canonical_start
+            else _safe_int(bridge_state.get("sb_seat"))
+        ),
+        bb_seat=(
+            _safe_int((canonical_start.get("big_blind") or {}).get("seat"))
+            if canonical_start
+            else _safe_int(bridge_state.get("bb_seat"))
+        ),
         sb_amount=sb_amount,
         bb_amount=bb_amount,
         ante_amount=ante_amount,
@@ -1199,10 +1234,40 @@ def run_hand_inference_layer(hand: Dict[str, Any]) -> Dict[str, Any]:
     }
 
     reports["table_anchor_bridge"] = _bridge_table_anchors_into_state(state, hand)
-    pre_forced_order = _derive_positions_and_order(state)
-    reports["forced_bets"] = infer_forced_bets(state)
-    reports["positions_and_order"] = _derive_positions_and_order(state)
-    reports["positions_and_order"]["pre_forced"] = pre_forced_order
+    canonical_start = hand.get("canonical_hand_start_state")
+    if isinstance(canonical_start, dict) and canonical_start.get("fingerprint"):
+        reports["forced_bets"] = infer_forced_bets(state, diagnostic_only=True)
+        reports["forced_bets"].update(
+            {
+                "canonical_fingerprint": canonical_start.get("fingerprint"),
+                "competing_canonical_state_created": False,
+                "late_evidence_disposition": "DIAGNOSTIC_OR_REBUILD_REQUIRED",
+            }
+        )
+        reports["positions_and_order"] = {
+            "source": "canonical_hand_start_state",
+            "button_seat": canonical_start.get("button_seat"),
+            "small_blind_seat": (
+                canonical_start.get("small_blind") or {}
+            ).get("seat"),
+            "big_blind_seat": (
+                canonical_start.get("big_blind") or {}
+            ).get("seat"),
+            "preflop_order": list(
+                (canonical_start.get("positions") or {}).get("preflop_order")
+                or []
+            ),
+            "postflop_order": list(
+                (canonical_start.get("positions") or {}).get("postflop_order")
+                or []
+            ),
+            "late_state_rewrite_allowed": False,
+        }
+    else:
+        pre_forced_order = _derive_positions_and_order(state)
+        reports["forced_bets"] = infer_forced_bets(state)
+        reports["positions_and_order"] = _derive_positions_and_order(state)
+        reports["positions_and_order"]["pre_forced"] = pre_forced_order
 
     source_events = _collect_source_events(hand)
     anchor_by_merge_pos = dict(state.anchor_by_merge_frame_pos or {})

@@ -4,7 +4,7 @@ Schema v1 stores:
 - seats[*].nick (required)
 - seats[*].stack (required)
 - chat.chat_log (required)
-- global.players_left / paid_places / stage_color_banner / pot_value / hand_number / ante (optional)
+- global tournament context, pot/hand/ante, board and non-betting popup ROIs (optional)
 """
 
 from __future__ import annotations
@@ -36,6 +36,9 @@ OPTIONAL_GLOBAL_FIELDS = (
     "board_flop",
     "board_turn",
     "board_river",
+    "tournament_bounty_popup",
+    "tournament_elimination_popup",
+    "tournament_notification",
 )
 DEFAULT_MANUAL_TABLE_ROI_PATH = Path("config/manual_roi_8max_1920x1080.json")
 

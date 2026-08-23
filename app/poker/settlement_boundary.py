@@ -24,6 +24,9 @@ PAYOUT_TYPES = {
     "collected_side_pot",
 }
 SETTLEMENT_TYPES = RETURN_TYPES | PAYOUT_TYPES
+AUTHORITATIVE_SETTLEMENT_STATUSES = frozenset(
+    {"APPLIED", "ALREADY_APPLIED"}
+)
 FORCED_STREET_TYPES = {"posts_small_blind", "posts_big_blind"}
 
 
@@ -440,6 +443,7 @@ def validate_settlement_events(
 
 
 __all__ = [
+    "AUTHORITATIVE_SETTLEMENT_STATUSES",
     "PAYOUT_TYPES",
     "RETURN_TYPES",
     "SETTLEMENT_TYPES",

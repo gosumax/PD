@@ -7,6 +7,7 @@ minimum-raise rules, folded/all-in state and round closure.
 
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -322,6 +323,14 @@ class BettingRound:
         self.hand_result = False
         self._last_actor: str | None = None
         self._first_action_seen = False
+        # Stage 2 observability is opt-in so ordinary Rules/ledger consumers
+        # keep the same public state.  When enabled by PRIMARY reconstruction,
+        # every action records the Expected Actor derived from this exact
+        # BettingRound before and after the transition.  No second order model
+        # is constructed for the trace.
+        self._expected_actor_trace_enabled = False
+        self._expected_actor_seat_by_actor: dict[str, int] = {}
+        self._expected_actor_trace: list[dict[str, Any]] = []
 
     @property
     def live_players(self) -> set[str]:
@@ -340,8 +349,210 @@ class BettingRound:
             return None
         return bool(self.players[actor].can_act and self.players[actor].live)
 
+    def enable_expected_actor_trace(
+        self,
+        *,
+        seat_by_actor: Mapping[str, int] | None = None,
+        reset: bool = True,
+    ) -> None:
+        """Expose same-pass actor decisions without creating parallel state."""
+
+        self._expected_actor_trace_enabled = True
+        self._expected_actor_seat_by_actor = {
+            str(actor): int(seat)
+            for actor, raw_seat in dict(seat_by_actor or {}).items()
+            if (seat := _safe_int(raw_seat)) is not None
+        }
+        if reset:
+            self._expected_actor_trace = []
+
+    def expected_actor_snapshot(self) -> dict[str, Any]:
+        """Return the actor/order view of the current authoritative state."""
+
+        eligible = set(self.eligible_players)
+        raw_pending = set(self.pending_responders)
+        pending = raw_pending & eligible
+        unbound_pending = raw_pending - pending
+        ordered_pending = [
+            actor for actor in self.action_order if actor in pending
+        ]
+        ordered_pending.extend(sorted(pending - set(ordered_pending)))
+        actor = self.next_actor()
+        actor_player = self.players.get(str(actor)) if actor is not None else None
+        amount_to_call = (
+            max(0, int(self.current_target - actor_player.street_contribution))
+            if actor_player is not None
+            else None
+        )
+        if actor is not None:
+            reason = (
+                "NEXT_PENDING_RESPONDER_FACING_TARGET"
+                if int(amount_to_call or 0) > 0
+                else "NEXT_PENDING_RESPONDER_OWES_ACTION"
+            )
+        elif raw_pending:
+            reason = "PENDING_ORDER_NOT_AUTHORITATIVE"
+        elif self.all_in_lock:
+            reason = "NO_ELIGIBLE_RESPONDER_ALL_IN_LOCK"
+        elif self.closed:
+            reason = "NO_PENDING_RESPONDERS_ROUND_CLOSED"
+        else:
+            reason = "NO_PENDING_RESPONDERS"
+        return {
+            "street": self.street,
+            "expected_actor": actor,
+            "expected_actor_seat": (
+                self._expected_actor_seat_by_actor.get(str(actor))
+                if actor is not None
+                else None
+            ),
+            "expected_actor_known": bool(actor is not None),
+            "expected_actor_reason": reason,
+            "actor_order_authority": "BettingRound.next_actor/current_reconstruction_state",
+            "actor_order_authoritative": bool(
+                actor is not None or not raw_pending
+            ),
+            "pending_responders": ordered_pending,
+            "unbound_pending_responders": sorted(unbound_pending),
+            "active_players": [
+                name for name in self.action_order if name in self.live_players
+            ],
+            "eligible_players": [
+                name for name in self.action_order if name in eligible
+            ],
+            "folded_players": sorted(
+                name for name, player in self.players.items() if player.folded
+            ),
+            "all_in_players": sorted(
+                name for name, player in self.players.items() if player.all_in
+            ),
+            "action_order": list(self.action_order),
+            "first_actor": self.first_actor,
+            "last_actor": self._last_actor,
+            "current_target": int(self.current_target),
+            "current_aggressor": self.current_aggressor,
+            "last_full_raise_size": self.last_full_raise_size,
+            "reopen_blocked": sorted(self.reopen_blocked),
+            "acted_since_full_raise": sorted(self.acted_since_full_raise),
+            "aggression_depth": int(self.aggression_depth),
+            "contributions": {
+                name: int(player.street_contribution)
+                for name, player in self.players.items()
+            },
+            "players": {
+                name: player.public() for name, player in self.players.items()
+            },
+            "amount_to_call": amount_to_call,
+            "closed": bool(self.closed),
+            "all_in_lock": bool(self.all_in_lock),
+            "hand_result": bool(self.hand_result),
+            "first_action_seen": bool(self._first_action_seen),
+            "closure_consistent": bool(
+                (not raw_pending and actor is None)
+                or (bool(pending) and actor in pending and not self.closed)
+            ),
+        }
+
+    def expected_actor_trace(self) -> list[dict[str, Any]]:
+        return deepcopy(self._expected_actor_trace)
+
+    def _record_expected_actor_transition(
+        self,
+        *,
+        before: Mapping[str, Any],
+        requested_semantic_type: SemanticType,
+        actor: str | None,
+        amount: int | None,
+        result: ActionValidation,
+    ) -> None:
+        if not self._expected_actor_trace_enabled:
+            return
+        after = self.expected_actor_snapshot()
+        expected_before = before.get("expected_actor")
+        state_changed = any(
+            before.get(key) != after.get(key)
+            for key in (
+                "pending_responders",
+                "eligible_players",
+                "folded_players",
+                "all_in_players",
+                "current_target",
+                "current_aggressor",
+                "last_full_raise_size",
+                "reopen_blocked",
+                "acted_since_full_raise",
+                "aggression_depth",
+                "contributions",
+                "players",
+                "closed",
+                "all_in_lock",
+                "hand_result",
+                "last_actor",
+                "first_action_seen",
+            )
+        )
+        if result.status is ValidationStatus.CONTRADICTED:
+            disposition = "CONTRADICTED"
+        elif result.status is ValidationStatus.UNRESOLVED:
+            disposition = (
+                "UNRESOLVED_STATE_ADVANCED"
+                if state_changed
+                else "UNRESOLVED_STATE_UNCHANGED"
+            )
+        else:
+            disposition = "ACCEPTED"
+        self._expected_actor_trace.append(
+            {
+                "step_index": len(self._expected_actor_trace),
+                "street": str(before.get("street") or self.street),
+                "state_before": dict(before),
+                "expected_actor_before_event": expected_before,
+                "expected_actor_seat_before_event": before.get(
+                    "expected_actor_seat"
+                ),
+                "why_actor_owes_action": before.get("expected_actor_reason"),
+                "observed_action": {
+                    "actor": actor,
+                    "actor_seat": self._expected_actor_seat_by_actor.get(
+                        str(actor)
+                    )
+                    if actor is not None
+                    else None,
+                    "semantic_action": requested_semantic_type.value,
+                    "amount": _safe_int(amount),
+                },
+                "resolved_action": {
+                    "actor": actor,
+                    "semantic_action": result.resolved_semantic_type.value,
+                    "amount": result.amount,
+                },
+                "action_disposition": disposition,
+                "validation_status": result.status.value,
+                "actor_conflict": bool(
+                    expected_before is not None
+                    and actor is not None
+                    and str(actor) != str(expected_before)
+                ),
+                "contradictions": deepcopy(result.contradictions),
+                "state_after": after,
+                "pending_responders_after": list(
+                    after.get("pending_responders") or []
+                ),
+                "expected_actor_after": after.get("expected_actor"),
+                "expected_actor_seat_after": after.get(
+                    "expected_actor_seat"
+                ),
+                "actor_order_authority": before.get("actor_order_authority"),
+            }
+        )
+
     def observe_forced_bet(
-        self, semantic_type: SemanticType, actor: str, amount: int
+        self,
+        semantic_type: SemanticType,
+        actor: str,
+        amount: int,
+        *,
+        level_amount: int | None = None,
     ) -> None:
         if actor not in self.players:
             return
@@ -350,13 +561,23 @@ class BettingRound:
         player.total_hand_contribution += value
         if player.stack_remaining is not None:
             player.stack_remaining = max(0, player.stack_remaining - value)
+            if value > 0 and player.stack_remaining == 0:
+                player.all_in = True
+                player.can_act = False
+                player.has_pending_response = False
+                self.pending_responders.discard(player.name)
         if semantic_type is SemanticType.ANTE:
             return
         player.street_contribution += value
         self.current_target = max(self.current_target, player.street_contribution)
         if semantic_type is SemanticType.BIG_BLIND:
-            self.minimum_open_size = max(self.minimum_open_size, value)
-            self.last_full_raise_size = max(1, value)
+            nominal_level = max(0, int(level_amount or 0))
+            full_blind_size = max(value, nominal_level)
+            self.minimum_open_size = max(self.minimum_open_size, full_blind_size)
+            self.current_target = max(self.current_target, full_blind_size)
+            self.last_full_raise_size = max(
+                int(self.last_full_raise_size or 0), max(1, full_blind_size)
+            )
 
     def start_new_street(
         self,
@@ -396,6 +617,21 @@ class BettingRound:
         self.hand_result = False
         self._last_actor = None
         self._first_action_seen = False
+        # If every live opponent but one is already all-in, no player can
+        # initiate a meaningful response cycle on the new street.  The board
+        # may run out immediately without manufacturing CHECK actions.
+        if (
+            len(self.live_players) > 1
+            and len(self.eligible_players) <= 1
+            and all(
+                self.players[name].street_contribution >= self.current_target
+                for name in self.eligible_players
+            )
+        ):
+            self.pending_responders.clear()
+            self.closed = True
+            self.all_in_lock = True
+            self._refresh_player_pending_flags()
 
     def apply(
         self,
@@ -403,6 +639,7 @@ class BettingRound:
         actor: str | None,
         amount: int | None = None,
     ) -> ActionValidation:
+        expected_actor_before = self.expected_actor_snapshot()
         pending_before = tuple(sorted(self.pending_responders))
         result = ActionValidation(
             semantic_type=semantic_type,
@@ -413,13 +650,25 @@ class BettingRound:
             pending_before=pending_before,
             aggression_depth=int(self.aggression_depth),
         )
+
+        def finalize() -> ActionValidation:
+            finalized = self._finalize_result(result, actor)
+            self._record_expected_actor_transition(
+                before=expected_actor_before,
+                requested_semantic_type=semantic_type,
+                actor=actor,
+                amount=amount,
+                result=finalized,
+            )
+            return finalized
+
         if not actor or actor not in self.players:
             result.mark_unresolved(
                 "actor_not_in_frozen_roster",
                 "Betting action cannot be assigned outside the frozen authoritative roster.",
                 actor=actor,
             )
-            return self._finalize_result(result, actor)
+            return finalize()
 
         player = self.players[actor]
         result.contribution_before = int(player.street_contribution)
@@ -430,21 +679,21 @@ class BettingRound:
                 "Betting action appeared after the round had closed.",
                 street=self.street,
             )
-            return self._finalize_result(result, actor)
+            return finalize()
         if player.folded or not player.live:
             result.contradict(
                 "action_from_folded_player",
                 "A folded player cannot act later in the same hand.",
                 actor=actor,
             )
-            return self._finalize_result(result, actor)
+            return finalize()
         if player.all_in or not player.can_act:
             result.contradict(
                 "action_from_all_in_player",
                 "An all-in player remains live for pots but cannot act again.",
                 actor=actor,
             )
-            return self._finalize_result(result, actor)
+            return finalize()
 
         expected = self.next_actor()
         if (
@@ -458,17 +707,46 @@ class BettingRound:
                 expected_actor=expected,
                 observed_actor=actor,
             )
+            return finalize()
         if self.pending_responders and actor not in self.pending_responders:
             result.contradict(
                 "actor_has_no_pending_response",
                 "Actor has already answered the current response cycle.",
                 pending=sorted(self.pending_responders),
             )
+            return finalize()
 
         resolved = self._resolve_all_in_semantics(semantic_type, player, amount)
         result.resolved_semantic_type = resolved
         owed = max(0, int(self.current_target - player.street_contribution))
         value = _safe_int(amount)
+        incremental = None
+        if resolved in {SemanticType.CALL, SemanticType.CALL_ALL_IN}:
+            incremental = value
+        elif resolved in {SemanticType.BET, SemanticType.BET_ALL_IN}:
+            incremental = value
+        elif resolved in {SemanticType.RAISE_TO, SemanticType.RAISE_TO_ALL_IN}:
+            incremental = (
+                None if value is None else int(value - player.street_contribution)
+            )
+        if (
+            incremental is not None
+            and incremental > 0
+            and player.stack_remaining is not None
+            and incremental > player.stack_remaining
+        ):
+            result.contradict(
+                "contribution_exceeds_available_stack",
+                "Voluntary contribution cannot exceed the actor's remaining stack.",
+                required_increment=incremental,
+                stack_remaining=player.stack_remaining,
+            )
+            return finalize()
+
+        # Semantic helpers may discover a contradiction or an unresolved
+        # proof after they start applying an action.  Keep the authoritative
+        # state transactional: only a fully supported action may commit.
+        state_before = deepcopy(self.__dict__)
 
         if resolved is SemanticType.FOLD:
             player.folded = True
@@ -484,9 +762,9 @@ class BettingRound:
                     owed=owed,
                     current_target=self.current_target,
                 )
-                return self._finalize_result(result, actor)
-            self.pending_responders.discard(actor)
-            result.evidence.append("check_available_nothing_owed")
+            else:
+                self.pending_responders.discard(actor)
+                result.evidence.append("check_available_nothing_owed")
         elif resolved in {SemanticType.CALL, SemanticType.CALL_ALL_IN}:
             self._apply_call(result, player, resolved, value, owed)
         elif resolved in {SemanticType.BET, SemanticType.BET_ALL_IN}:
@@ -499,14 +777,21 @@ class BettingRound:
                 "Canonical all-in/action semantics could not be resolved safely.",
                 semantic_type=semantic_type.value,
             )
-            return self._finalize_result(result, actor)
+
+        if result.status in {
+            ValidationStatus.CONTRADICTED,
+            ValidationStatus.UNRESOLVED,
+        }:
+            self.__dict__.clear()
+            self.__dict__.update(state_before)
+            return finalize()
 
         self.acted_since_full_raise.add(actor)
         self._last_actor = actor
         self._first_action_seen = True
         self._refresh_player_pending_flags()
         self._resolve_round_state()
-        return self._finalize_result(result, actor)
+        return finalize()
 
     def _resolve_all_in_semantics(
         self,
@@ -628,7 +913,8 @@ class BettingRound:
             result.full_raise = True
         self._commit(player, final)
         self.current_target = int(final)
-        self.last_full_raise_size = int(amount)
+        if result.full_raise:
+            self.last_full_raise_size = int(amount)
         self.current_aggressor = actor
         self.aggression_depth += 1
         self.pending_responders = set(self.eligible_players) - {actor}
@@ -771,6 +1057,15 @@ class BettingRound:
             self.closed = True
             self.all_in_lock = False
             self.pending_responders.clear()
+            self._refresh_player_pending_flags()
+            return
+        if len(self.eligible_players) <= 1 and all(
+            self.players[name].street_contribution >= self.current_target
+            for name in self.eligible_players
+        ):
+            self.pending_responders.clear()
+            self.closed = True
+            self.all_in_lock = True
             self._refresh_player_pending_flags()
             return
         if self.pending_responders:

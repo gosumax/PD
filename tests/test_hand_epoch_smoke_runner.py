@@ -7,6 +7,10 @@ import subprocess
 import pytest
 
 import scripts.run_hand_epoch_smoke as runner
+from app.models.frame_record import FrameResult
+from app.models.hand_record import HandRecord
+from app.pipeline.hand_pipeline import HandPipeline
+from app.pipeline.hand_start_snapshot import HandStartSnapshotSettings, SnapshotMode
 
 from scripts.run_hand_epoch_smoke import (
     LivePerformanceCheckpoint,
@@ -256,3 +260,57 @@ def test_semantic_result_hash_ignores_only_runtime_fields() -> None:
     assert stable_json_sha256(semantic_result_projection(before)) == stable_json_sha256(
         semantic_result_projection(after)
     )
+
+
+def test_cached_observation_loader_is_streamed_ordered_and_identity_checked(tmp_path) -> None:
+    path = tmp_path / "frame_observations.json"
+    rows = [
+        {
+            "sample_ordinal": index + 1,
+            "source_frame_index": frame_index,
+            "source_timestamp_sec": frame_index / 20.0,
+            "frame_result": FrameResult(
+                parser_meta={"frame_index": frame_index}
+            ).model_dump(mode="json"),
+        }
+        for index, frame_index in enumerate((0, 30, 50))
+    ]
+    path.write_text(json.dumps(rows), encoding="utf-8")
+
+    loaded = runner._load_cached_frame_results(path)
+
+    assert [row.parser_meta.frame_index for row in loaded] == [0, 30, 50]
+
+
+def test_replay_mode_fails_closed_for_api_settings() -> None:
+    with pytest.raises(ValueError, match="snapshot mode must be OFF"):
+        HandPipeline(
+            replay_mode=True,
+            hand_start_snapshot_settings=HandStartSnapshotSettings(
+                mode=SnapshotMode.PREFER_API
+            ),
+        )
+
+
+def test_cached_pipeline_never_calls_frame_parser(monkeypatch) -> None:
+    pipeline = HandPipeline(
+        replay_mode=True,
+        hand_start_snapshot_settings=HandStartSnapshotSettings(mode=SnapshotMode.OFF),
+    )
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("FrameParser.parse must not run during cached replay")
+
+    monkeypatch.setattr(pipeline.frame_parser, "parse", forbidden)
+    monkeypatch.setattr(
+        pipeline.aggregator,
+        "aggregate_frames",
+        lambda frames, **kwargs: HandRecord(frame_refs=["cached"]),
+    )
+    result = pipeline.parse_hand_from_frame_results(
+        [FrameResult(parser_meta={"frame_index": 42})]
+    )
+
+    assert result.success
+    assert result.frames_processed == 1
+    assert result.hand is not None

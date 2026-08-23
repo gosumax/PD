@@ -374,7 +374,13 @@ def test_authoritative_new_epoch_visual_stack_overrides_stale_carry() -> None:
     )
 
     second = result["hands"][1]
-    assert second["starting_stacks"]["A"] == 1500
+    assert "A" not in second["starting_stacks"]
+    assert second["canonical_hand_start_state"]["seats"][1][
+        "raw_observed_visual_stack"
+    ] == 1500
+    assert second["canonical_hand_start_state"]["seats"][1][
+        "pre_forced_stack"
+    ] is None
     assert second["hand_start_stack_baseline"]["seats"][1][
         "carry_from_previous_hand"
     ] is False

@@ -1,8 +1,9 @@
-"""Continuous, shadow-only chip accounting for assembled PokerDom hands.
+"""Continuous chip accounting for assembled PokerDom hands and reconstruction.
 
 The engine consumes the existing canonical event stream and the existing
-formal betting validator.  It never reparses chat, mutates an assembled hand,
-or promotes a mathematical candidate into a production event.
+formal betting validator.  It never reparses chat or mutates an assembled
+hand.  Reconstruction may ask it to evaluate a cloned, rules-legal hypothesis;
+the engine only returns pass/reject diagnostics and never promotes the action.
 """
 
 from __future__ import annotations
@@ -14,6 +15,8 @@ from enum import Enum
 import hashlib
 import json
 from typing import Any, Callable, Iterable, Mapping, Sequence
+
+from app.poker.canonical_hand_start import get_canonical_hand_start_state
 
 from app.poker.pot_reconciliation import (
     PotReconciliationStatus,
@@ -30,6 +33,7 @@ from .models import (
     PAYOUT_TYPES,
     SemanticType,
     ValidationStatus,
+    canonical_semantic_type,
 )
 from .validator import (
     ShadowPokerValidator,
@@ -51,6 +55,112 @@ def _safe_int(value: Any) -> int | None:
         return int(value)
     except (TypeError, ValueError):
         return None
+
+
+def build_stage6_effective_reconstruction_stack_view(
+    canonical_stacks: Mapping[str, Any],
+    carry_projection: Mapping[str, Any] | None = None,
+    *,
+    active_players: Iterable[str] = (),
+    fresh_current_hand_stacks: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Separate locked Stage-5 history from Stage-6 stack authority.
+
+    The canonical mapping remains untouched.  A fresh current-hand value wins,
+    a player-scoped blocked carry becomes unknown, and every other retained
+    canonical value is eligible only because the Stage-6 projection did not
+    quarantine it.
+    """
+
+    projection = dict(carry_projection or {})
+    canonical = {
+        str(actor): _safe_int(value)
+        for actor, value in dict(canonical_stacks or {}).items()
+        if str(actor or "").strip()
+    }
+    explicit_fresh = {
+        str(actor): _safe_int(value)
+        for actor, value in dict(fresh_current_hand_stacks or {}).items()
+        if str(actor or "").strip() and _safe_int(value) is not None
+    }
+    fresh_players = {
+        str(actor)
+        for actor in projection.get("fresh_current_hand_players") or []
+        if str(actor or "").strip()
+    } | set(explicit_fresh)
+    blocked_players = {
+        str(actor)
+        for actor in projection.get("blocked_players") or []
+        if str(actor or "").strip()
+    } - fresh_players
+    proven_carries = {
+        str(actor): _safe_int(value)
+        for actor, value in dict(
+            projection.get("stage6_selected_stacks") or {}
+        ).items()
+        if str(actor or "").strip() and _safe_int(value) is not None
+    }
+    actors = sorted(
+        set(canonical)
+        | {str(actor) for actor in active_players if str(actor or "").strip()}
+        | fresh_players
+        | blocked_players
+    )
+    effective: dict[str, int | None] = {}
+    decisions: list[dict[str, Any]] = []
+    for actor in actors:
+        historical = canonical.get(actor)
+        if actor in explicit_fresh:
+            selected = explicit_fresh[actor]
+            source = "fresh_trusted_current_hand_stack"
+            decision = "FRESH_TRUSTED_CURRENT_HAND_STACK"
+        elif actor in fresh_players:
+            selected = historical
+            source = "fresh_trusted_current_hand_canonical_stack"
+            decision = (
+                "FRESH_TRUSTED_CURRENT_HAND_STACK"
+                if selected is not None
+                else "FRESH_CURRENT_HAND_STACK_UNAVAILABLE"
+            )
+        elif actor in blocked_players:
+            selected = None
+            source = "unknown_blocked_previous_hand_carry"
+            decision = "MATH_UNCLOSED_PREVIOUS_HAND_CARRY_BLOCKED"
+        else:
+            selected = historical
+            if actor in proven_carries and selected is not None:
+                source = "mathematically_closed_previous_hand_carry"
+                decision = "MATHEMATICALLY_CLOSED_PREVIOUS_HAND_CARRY"
+            else:
+                source = (
+                    "canonical_current_hand_stack"
+                    if selected is not None
+                    else "unknown"
+                )
+                decision = (
+                    "CANONICAL_CURRENT_HAND_STACK"
+                    if selected is not None
+                    else "STACK_AUTHORITY_UNKNOWN"
+                )
+        effective[actor] = selected
+        decisions.append(
+            {
+                "actor": actor,
+                "historical_canonical_stack": historical,
+                "effective_reconstruction_stack": selected,
+                "source": source,
+                "decision": decision,
+            }
+        )
+    return {
+        "priority": "fresh_trusted_current_hand_stack>mathematically_closed_previous_hand_carry>unknown",
+        "canonical_historical_stacks": canonical,
+        "effective_reconstruction_stacks": effective,
+        "fresh_current_hand_players": sorted(fresh_players),
+        "blocked_players": sorted(blocked_players),
+        "decisions": decisions,
+        "canonical_start_rewritten": False,
+    }
 
 
 def _actor(event: Mapping[str, Any]) -> str | None:
@@ -441,6 +551,198 @@ class AmountInferenceEngine:
     def call_from_target(*, current_target: int, existing_street_contribution: int) -> int:
         return int(current_target - existing_street_contribution)
 
+    @staticmethod
+    def strict_total_domain(
+        *,
+        existing_street_contribution: int,
+        sizing_total: int | None = None,
+        contribution_after: int | None = None,
+        stack_before: int | None = None,
+        stack_after: int | None = None,
+        stack_delta: int | None = None,
+        stack_confirmed: bool = False,
+        uncalled_return_after: int | None = None,
+        ledger_contribution_after: int | None = None,
+        pot_contribution_after: int | None = None,
+        downstream_call_target: int | None = None,
+        final_contribution_after: int | None = None,
+        next_hand_contribution_after: int | None = None,
+        candidate_totals: Sequence[int] = (),
+    ) -> dict[str, Any]:
+        """Intersect exact chip equations in one canonical street-total domain.
+
+        This is the strict production-facing companion to :meth:`infer`.
+        ``infer`` intentionally retains its historical shadow diagnostics and
+        majority reporting.  Reconstruction cannot use a majority: every
+        reliable equation is mandatory, candidate domains are intersected,
+        and disagreement produces a contradiction without selecting a value.
+
+        All values returned here are *street totals*.  Call/bet increments and
+        raise-to semantics remain the responsibility of the authoritative
+        :class:`BettingRound` that transactionally probes the candidate.
+        """
+
+        existing = max(0, int(existing_street_contribution))
+        constraints: list[dict[str, Any]] = []
+        contradictions: list[dict[str, Any]] = []
+
+        def exact(source: str, value: int | None, *, equation: str) -> None:
+            parsed = _safe_int(value)
+            if parsed is None:
+                return
+            row = {
+                "source": str(source),
+                "street_total": int(parsed),
+                "equation": str(equation),
+                "mandatory": True,
+            }
+            constraints.append(row)
+            if int(parsed) <= existing:
+                contradictions.append(
+                    {
+                        "code": "NON_PROGRESSING_STREET_TOTAL",
+                        **row,
+                        "existing_street_contribution": existing,
+                    }
+                )
+
+        exact("direct_sizing", sizing_total, equation="observed_street_total")
+        exact(
+            "contribution_after",
+            contribution_after,
+            equation="observed_actor_street_contribution_after",
+        )
+        exact(
+            "ledger_contribution",
+            ledger_contribution_after,
+            equation="ledger_actor_street_contribution_after",
+        )
+        exact(
+            "pot_conservation",
+            pot_contribution_after,
+            equation="pot_delta_minus_other_known_commitments",
+        )
+        exact(
+            "downstream_call",
+            downstream_call_target,
+            equation="later_call_increment+later_actor_contribution_before",
+        )
+        exact(
+            "final_contribution",
+            final_contribution_after,
+            equation="known_terminal_actor_contribution",
+        )
+        exact(
+            "next_hand_stack",
+            next_hand_contribution_after,
+            equation="starting_stack-ending_stack+returns-payouts",
+        )
+
+        if stack_confirmed:
+            before = _safe_int(stack_before)
+            after = _safe_int(stack_after)
+            delta = _safe_int(stack_delta)
+            returned = max(0, int(_safe_int(uncalled_return_after) or 0))
+            if before is not None and after is not None:
+                observed_delta = int(after - before)
+                if delta is not None and int(delta) != observed_delta:
+                    contradictions.append(
+                        {
+                            "code": "CONFLICTING_STACK_DELTA_OBSERVATIONS",
+                            "stack_before": int(before),
+                            "stack_after": int(after),
+                            "reported_stack_delta": int(delta),
+                            "calculated_stack_delta": observed_delta,
+                        }
+                    )
+                delta = observed_delta
+            if delta is not None:
+                committed = int(-delta + returned)
+                if committed > 0:
+                    exact(
+                        "stack_delta",
+                        existing + committed,
+                        equation=(
+                            "existing_contribution-stack_delta+uncalled_return"
+                        ),
+                    )
+                elif committed < 0:
+                    contradictions.append(
+                        {
+                            "code": "STACK_DELTA_DOES_NOT_PROVE_POSITIVE_COMMITMENT",
+                            "stack_delta": int(delta),
+                            "uncalled_return_after": returned,
+                            "committed": committed,
+                        }
+                    )
+
+        exact_values = {
+            int(row["street_total"])
+            for row in constraints
+            if int(row["street_total"]) > existing
+        }
+        if len(exact_values) > 1:
+            contradictions.append(
+                {
+                    "code": "MANDATORY_CHIP_EQUATIONS_DISAGREE",
+                    "values": sorted(exact_values),
+                    "constraints": [dict(row) for row in constraints],
+                }
+            )
+
+        domain = {
+            int(value)
+            for value in candidate_totals
+            if _safe_int(value) is not None and int(value) > existing
+        }
+        candidate_domain_before = sorted(domain)
+        if len(exact_values) == 1:
+            exact_value = next(iter(exact_values))
+            if domain and exact_value not in domain:
+                contradictions.append(
+                    {
+                        "code": "EXACT_EQUATION_OUTSIDE_CANDIDATE_DOMAIN",
+                        "exact_value": exact_value,
+                        "candidate_domain": candidate_domain_before,
+                    }
+                )
+                domain.clear()
+            else:
+                domain = {exact_value}
+
+        if contradictions:
+            status = ValidationStatus.CONTRADICTED
+            selected = None
+        elif len(domain) == 1:
+            status = ValidationStatus.SUPPORTED
+            selected = next(iter(domain))
+        elif len(exact_values) == 1:
+            status = ValidationStatus.SUPPORTED
+            selected = next(iter(exact_values))
+            domain = {selected}
+        else:
+            status = ValidationStatus.UNRESOLVED
+            selected = None
+
+        return {
+            "status": status.value,
+            "selected_total": selected,
+            "surviving_totals": sorted(domain),
+            "candidate_domain_before": candidate_domain_before,
+            "constraints": constraints,
+            "contradictions": contradictions,
+            "unique_solution": bool(
+                status is ValidationStatus.SUPPORTED and selected is not None
+            ),
+            "partial_knowledge": {
+                "existing_street_contribution": existing,
+                "candidate_totals": sorted(domain),
+                "minimum_total": min(domain) if domain else None,
+                "maximum_total": max(domain) if domain else None,
+            },
+            "selection_policy": "INTERSECTION_UNIQUE_ONLY_NO_SCORING",
+        }
+
     def infer(
         self,
         *,
@@ -527,6 +829,173 @@ class AmountInferenceEngine:
         }
 
 
+@dataclass(frozen=True)
+class KnownChipEvent:
+    """One trusted monetary event between a hypothesis and an anchor."""
+
+    event_id: str
+    event_type: str
+    actor: str | None
+    amount: int | None
+    amount_kind: str = "INCREMENTAL"
+    contribution_before: int | None = None
+    stack_delta: int | None = None
+    pot_delta: int | None = None
+    trusted: bool = True
+    source: str = "trusted_downstream_event"
+
+    @classmethod
+    def from_mapping(cls, value: Mapping[str, Any]) -> "KnownChipEvent":
+        return cls(
+            event_id=str(value.get("event_id") or value.get("primary_event_id") or ""),
+            event_type=str(value.get("event_type") or value.get("semantic_type") or "UNKNOWN"),
+            actor=(str(value.get("actor") or "").strip() or None),
+            amount=_safe_int(value.get("amount")),
+            amount_kind=str(value.get("amount_kind") or "INCREMENTAL").upper(),
+            contribution_before=_safe_int(value.get("contribution_before")),
+            stack_delta=_safe_int(value.get("stack_delta")),
+            pot_delta=_safe_int(value.get("pot_delta")),
+            trusted=bool(value.get("trusted", True)),
+            source=str(value.get("source") or "trusted_downstream_event"),
+        )
+
+    def public(self) -> dict[str, Any]:
+        return {
+            "event_id": self.event_id,
+            "event_type": self.event_type,
+            "actor": self.actor,
+            "amount": self.amount,
+            "amount_kind": self.amount_kind,
+            "contribution_before": self.contribution_before,
+            "stack_delta": self.stack_delta,
+            "pot_delta": self.pot_delta,
+            "trusted": self.trusted,
+            "source": self.source,
+        }
+
+
+@dataclass(frozen=True)
+class TrustedChipAnchor:
+    """A downstream absolute stack or pot observation with a trust contract."""
+
+    anchor_id: str
+    kind: str
+    value: int
+    actor: str | None = None
+    seat: int | None = None
+    phase: str = "FUTURE_STACK"
+    source: str = "trusted_chip_observation"
+    trusted: bool = True
+    confidence: float = 1.0
+    timing_proven: bool = True
+    identity_continuity_proven: bool = True
+    complete_accounting: bool = True
+    unknown_intervening_event: bool = False
+    intervening_events: tuple[KnownChipEvent, ...] = ()
+
+    @classmethod
+    def from_mapping(cls, value: Mapping[str, Any]) -> "TrustedChipAnchor":
+        return cls(
+            anchor_id=str(value.get("anchor_id") or ""),
+            kind=str(value.get("kind") or "STACK").upper(),
+            value=int(_safe_int(value.get("value")) or 0),
+            actor=(str(value.get("actor") or "").strip() or None),
+            seat=_safe_int(value.get("seat")),
+            phase=str(value.get("phase") or "FUTURE_STACK").upper(),
+            source=str(value.get("source") or "trusted_chip_observation"),
+            trusted=bool(value.get("trusted", True)),
+            confidence=float(value.get("confidence", 1.0) or 0.0),
+            timing_proven=bool(value.get("timing_proven", True)),
+            identity_continuity_proven=bool(
+                value.get("identity_continuity_proven", True)
+            ),
+            complete_accounting=bool(value.get("complete_accounting", True)),
+            unknown_intervening_event=bool(
+                value.get("unknown_intervening_event", False)
+            ),
+            intervening_events=tuple(
+                row
+                if isinstance(row, KnownChipEvent)
+                else KnownChipEvent.from_mapping(row)
+                for row in value.get("intervening_events") or ()
+                if isinstance(row, (KnownChipEvent, Mapping))
+            ),
+        )
+
+    def public(self) -> dict[str, Any]:
+        return {
+            "anchor_id": self.anchor_id,
+            "kind": self.kind,
+            "value": int(self.value),
+            "actor": self.actor,
+            "seat": self.seat,
+            "phase": self.phase,
+            "source": self.source,
+            "trusted": self.trusted,
+            "confidence": round(float(self.confidence), 6),
+            "timing_proven": self.timing_proven,
+            "identity_continuity_proven": self.identity_continuity_proven,
+            "complete_accounting": self.complete_accounting,
+            "unknown_intervening_event": self.unknown_intervening_event,
+            "intervening_events": [row.public() for row in self.intervening_events],
+        }
+
+
+@dataclass(frozen=True)
+class HypothesisChipConstraints:
+    """Player-scoped hard/soft chip anchors for one reconstruction slot."""
+
+    hand_id: str
+    street: str
+    actor: str
+    seat: int | None = None
+    epoch_id: str | None = None
+    canonical_start_stack: int | None = None
+    anchors: tuple[TrustedChipAnchor, ...] = ()
+    allow_amount_derivation: bool = True
+    single_missing_action: bool = True
+    source: str = "continuous_chip_accounting"
+
+    @classmethod
+    def from_mapping(
+        cls, value: Mapping[str, Any]
+    ) -> "HypothesisChipConstraints":
+        return cls(
+            hand_id=str(value.get("hand_id") or ""),
+            street=str(value.get("street") or "preflop").lower(),
+            actor=str(value.get("actor") or ""),
+            seat=_safe_int(value.get("seat")),
+            epoch_id=(str(value.get("epoch_id") or "").strip() or None),
+            canonical_start_stack=_safe_int(value.get("canonical_start_stack")),
+            anchors=tuple(
+                row
+                if isinstance(row, TrustedChipAnchor)
+                else TrustedChipAnchor.from_mapping(row)
+                for row in value.get("anchors") or ()
+                if isinstance(row, (TrustedChipAnchor, Mapping))
+            ),
+            allow_amount_derivation=bool(
+                value.get("allow_amount_derivation", True)
+            ),
+            single_missing_action=bool(value.get("single_missing_action", True)),
+            source=str(value.get("source") or "continuous_chip_accounting"),
+        )
+
+    def public(self) -> dict[str, Any]:
+        return {
+            "hand_id": self.hand_id,
+            "epoch_id": self.epoch_id,
+            "street": self.street,
+            "actor": self.actor,
+            "seat": self.seat,
+            "canonical_start_stack": self.canonical_start_stack,
+            "anchors": [row.public() for row in self.anchors],
+            "allow_amount_derivation": self.allow_amount_derivation,
+            "single_missing_action": self.single_missing_action,
+            "source": self.source,
+        }
+
+
 class ContinuousChipAccountingEngine:
     """Stateful shadow engine that carries verified stacks across hands."""
 
@@ -546,6 +1015,363 @@ class ContinuousChipAccountingEngine:
         self.hand_reports: list[dict[str, Any]] = []
         self.checkpoint_hook = checkpoint_hook
         self.enable_checkpoint_hook = bool(enable_checkpoint_hook)
+
+    @staticmethod
+    def _event_deltas(event: KnownChipEvent) -> tuple[int | None, int | None]:
+        """Return (stack delta, pot delta) without changing any ledger."""
+
+        if event.stack_delta is not None or event.pot_delta is not None:
+            return event.stack_delta, event.pot_delta
+        raw_event_type = str(event.event_type or "").strip()
+        normalized_event_type = (
+            raw_event_type.upper().replace("-", "_").replace(" ", "_")
+        )
+        try:
+            semantic = SemanticType(normalized_event_type)
+        except ValueError:
+            semantic = canonical_semantic_type(raw_event_type)
+
+        # Passive actions are fully known monetary no-ops even when production
+        # correctly omits an amount field.
+        if semantic in {SemanticType.CHECK, SemanticType.FOLD}:
+            return 0, 0
+        amount = event.amount
+        if amount is None:
+            return None, None
+        incremental = int(amount)
+        if event.amount_kind == "TOTAL":
+            if event.contribution_before is None:
+                return None, None
+            incremental -= int(event.contribution_before)
+        if incremental < 0:
+            return None, None
+        debit_semantics = FORCED_BET_TYPES | {
+            SemanticType.CALL,
+            SemanticType.CALL_ALL_IN,
+            SemanticType.BET,
+            SemanticType.BET_ALL_IN,
+            SemanticType.RAISE_TO,
+            SemanticType.RAISE_TO_ALL_IN,
+            SemanticType.ALL_IN,
+        }
+        compatibility_debits = {"CONTRIBUTION", "KNOWN_DEBIT"}
+        compatibility_returns = {"RETURN"}
+        compatibility_payouts = {
+            "PAYOUT", "WINS_MAIN_POT", "WINS_SIDE_POT", "WINNER",
+            "COLLECTED_POT",
+        }
+        if semantic in debit_semantics or normalized_event_type in compatibility_debits:
+            return -incremental, incremental
+        if (
+            semantic is SemanticType.UNCALLED_RETURN
+            or semantic in PAYOUT_TYPES
+            or normalized_event_type in compatibility_returns
+            or normalized_event_type in compatibility_payouts
+        ):
+            return incremental, -incremental
+        if normalized_event_type == "EXTERNAL_CREDIT":
+            return incremental, 0
+        if normalized_event_type == "EXTERNAL_DEBIT":
+            return -incremental, 0
+        return None, None
+
+    @classmethod
+    def _anchor_projection(
+        cls,
+        anchor: TrustedChipAnchor,
+        *,
+        actor: str,
+        immediate_stack: int | None,
+        immediate_pot: int | None,
+        minimum_confidence: float = 0.75,
+    ) -> dict[str, Any]:
+        unsafe: list[str] = []
+        if not anchor.anchor_id:
+            unsafe.append("MATH_CONSTRAINT_UNSAFE")
+        if not anchor.trusted or float(anchor.confidence) < float(minimum_confidence):
+            unsafe.append("MATH_CONSTRAINT_UNSAFE")
+        if not anchor.timing_proven or not anchor.complete_accounting:
+            unsafe.append("MATH_CONSTRAINT_UNSAFE")
+        if anchor.unknown_intervening_event:
+            unsafe.append("MATH_UNKNOWN_INTERVENING_EVENT")
+        if anchor.kind == "STACK" and anchor.actor not in {None, actor}:
+            unsafe.append("MATH_IDENTITY_CONTINUITY_UNPROVEN")
+        if "NEXT_HAND" in anchor.phase and not anchor.identity_continuity_proven:
+            unsafe.append("MATH_IDENTITY_CONTINUITY_UNPROVEN")
+        if anchor.kind not in {"STACK", "POT"}:
+            unsafe.append("MATH_CONSTRAINT_UNSAFE")
+
+        unique_events: dict[str, KnownChipEvent] = {}
+        duplicate_ids: list[str] = []
+        event_rows: list[dict[str, Any]] = []
+        for event in anchor.intervening_events:
+            if not event.trusted or not event.event_id:
+                unsafe.append("MATH_CONSTRAINT_UNSAFE")
+                continue
+            previous = unique_events.get(event.event_id)
+            if previous is not None:
+                duplicate_ids.append(event.event_id)
+                if previous.public() != event.public():
+                    unsafe.append("MATH_CONSTRAINT_UNSAFE")
+                continue
+            unique_events[event.event_id] = event
+
+        stack_delta = 0
+        pot_delta = 0
+        for event in unique_events.values():
+            event_stack_delta, event_pot_delta = cls._event_deltas(event)
+            if event_stack_delta is None or event_pot_delta is None:
+                unsafe.append("MATH_UNKNOWN_INTERVENING_EVENT")
+                continue
+            if (
+                anchor.kind == "STACK"
+                and event.actor is None
+                and int(event_stack_delta) != 0
+            ):
+                unsafe.append("MATH_CONSTRAINT_UNSAFE")
+            elif event.actor == actor:
+                stack_delta += int(event_stack_delta)
+            pot_delta += int(event_pot_delta)
+            event_rows.append(
+                {
+                    **event.public(),
+                    "applied_stack_delta": (
+                        int(event_stack_delta)
+                        if event.actor == actor
+                        else 0
+                    ),
+                    "applied_pot_delta": int(event_pot_delta),
+                }
+            )
+
+        unsafe = list(dict.fromkeys(unsafe))
+        base = immediate_stack if anchor.kind == "STACK" else immediate_pot
+        predicted = (
+            None
+            if base is None
+            else int(base + (stack_delta if anchor.kind == "STACK" else pot_delta))
+        )
+        difference = None if predicted is None else int(predicted - int(anchor.value))
+        if unsafe or predicted is None:
+            status = ValidationStatus.UNRESOLVED
+            reason_codes = unsafe or ["MATH_CONSTRAINT_UNSAFE"]
+        elif difference == 0:
+            status = ValidationStatus.SUPPORTED
+            reason_codes = [
+                "MATH_FUTURE_STACK_MATCH"
+                if anchor.kind == "STACK" and "FUTURE" in anchor.phase
+                else "MATH_STACK_MATCH"
+                if anchor.kind == "STACK"
+                else "MATH_POT_MATCH"
+            ]
+        else:
+            status = ValidationStatus.CONTRADICTED
+            reason_codes = [
+                "MATH_FUTURE_STACK_MISMATCH"
+                if anchor.kind == "STACK" and "FUTURE" in anchor.phase
+                else "MATH_STACK_MISMATCH"
+                if anchor.kind == "STACK"
+                else "MATH_POT_MISMATCH"
+            ]
+        return {
+            "anchor": anchor.public(),
+            "status": status.value,
+            "reason_codes": reason_codes,
+            "base_value": base,
+            "known_intervening_chip_events": event_rows,
+            "duplicate_event_ids_ignored": sorted(set(duplicate_ids)),
+            "applied_stack_delta": int(stack_delta),
+            "applied_pot_delta": int(pot_delta),
+            "predicted_anchor_value": predicted,
+            "trusted_anchor_value": int(anchor.value),
+            "difference": difference,
+            "math_state_overwritten": False,
+        }
+
+    def derive_candidate_increments(
+        self,
+        *,
+        state_before: Mapping[str, Any],
+        constraints: HypothesisChipConstraints | Mapping[str, Any],
+    ) -> dict[str, Any]:
+        """Derive only the exact debit already implied by safe legal anchors."""
+
+        normalized = (
+            constraints
+            if isinstance(constraints, HypothesisChipConstraints)
+            else HypothesisChipConstraints.from_mapping(constraints)
+        )
+        if not normalized.allow_amount_derivation or not normalized.single_missing_action:
+            return {
+                "status": ValidationStatus.UNRESOLVED.value,
+                "candidate_increments": [],
+                "reason_codes": ["MATH_CONSTRAINT_UNSAFE"],
+                "anchor_projections": [],
+            }
+        players = dict(state_before.get("players") or {})
+        player = dict(players.get(normalized.actor) or {})
+        stack_before = _safe_int(player.get("stack_remaining"))
+        pot_before = sum(
+            int(_safe_int(row.get("total_hand_contribution")) or 0)
+            for row in players.values()
+            if isinstance(row, Mapping)
+        )
+        required: list[int] = []
+        projections: list[dict[str, Any]] = []
+        for anchor in normalized.anchors:
+            projection = self._anchor_projection(
+                anchor,
+                actor=normalized.actor,
+                immediate_stack=stack_before,
+                immediate_pot=pot_before,
+            )
+            projections.append(projection)
+            if projection["status"] == ValidationStatus.UNRESOLVED.value:
+                continue
+            if anchor.kind == "STACK" and stack_before is not None:
+                required.append(
+                    int(
+                        stack_before
+                        + int(projection["applied_stack_delta"])
+                        - int(anchor.value)
+                    )
+                )
+            elif anchor.kind == "POT":
+                required.append(
+                    int(
+                        int(anchor.value)
+                        - pot_before
+                        - int(projection["applied_pot_delta"])
+                    )
+                )
+        non_negative = {value for value in required if value >= 0}
+        if required and len(non_negative) == 1 and len(non_negative) == len(set(required)):
+            status = ValidationStatus.SUPPORTED
+            reasons = ["MATH_EXACT_INCREMENT_FROM_TRUSTED_ANCHOR"]
+        elif required:
+            status = ValidationStatus.CONTRADICTED
+            reasons = ["MATH_ZERO_SURVIVORS"]
+            non_negative.clear()
+        else:
+            status = ValidationStatus.UNRESOLVED
+            reasons = ["MATH_CONSTRAINT_UNSAFE"]
+        return {
+            "status": status.value,
+            "candidate_increments": sorted(non_negative),
+            "reason_codes": reasons,
+            "stack_before": stack_before,
+            "pot_before": pot_before,
+            "anchor_projections": projections,
+        }
+
+    def evaluate_hypothesis_path(
+        self,
+        *,
+        state_before: Mapping[str, Any],
+        state_after: Mapping[str, Any],
+        hypothesis_path: Sequence[Mapping[str, Any]],
+        constraints: HypothesisChipConstraints | Mapping[str, Any],
+    ) -> dict[str, Any]:
+        """Evaluate one fully cloned legal path against trusted anchors."""
+
+        normalized = (
+            constraints
+            if isinstance(constraints, HypothesisChipConstraints)
+            else HypothesisChipConstraints.from_mapping(constraints)
+        )
+        before_players = dict(state_before.get("players") or {})
+        after_players = dict(state_after.get("players") or {})
+        before_player = dict(before_players.get(normalized.actor) or {})
+        after_player = dict(after_players.get(normalized.actor) or {})
+        stack_before = _safe_int(before_player.get("stack_remaining"))
+        stack_after = _safe_int(after_player.get("stack_remaining"))
+        contribution_before = _safe_int(before_player.get("street_contribution"))
+        contribution_after = _safe_int(after_player.get("street_contribution"))
+        actor_candidate = next(
+            (
+                dict(row)
+                for row in hypothesis_path
+                if str(row.get("actor") or "") == normalized.actor
+            ),
+            None,
+        )
+        if actor_candidate is not None:
+            # Stack anchors are defined relative to the evaluated missing
+            # action.  Later accepted actions/returns/payouts are represented
+            # by stable intervening events, so using the terminal path stack
+            # here would apply them a second time.
+            stack_before = _safe_int(actor_candidate.get("stack_before"))
+            stack_after = _safe_int(actor_candidate.get("stack_after"))
+            contribution_before = _safe_int(
+                actor_candidate.get("contribution_before")
+            )
+            contribution_after = _safe_int(
+                actor_candidate.get("contribution_after")
+            )
+        pot_after = sum(
+            int(_safe_int(row.get("total_hand_contribution")) or 0)
+            for row in after_players.values()
+            if isinstance(row, Mapping)
+        )
+        anchor_results = [
+            self._anchor_projection(
+                anchor,
+                actor=normalized.actor,
+                immediate_stack=stack_after,
+                immediate_pot=pot_after,
+            )
+            for anchor in normalized.anchors
+        ]
+        hard = [
+            row
+            for row in anchor_results
+            if row["status"] != ValidationStatus.UNRESOLVED.value
+        ]
+        if any(
+            row["status"] == ValidationStatus.CONTRADICTED.value for row in hard
+        ):
+            status = ValidationStatus.CONTRADICTED
+        elif hard:
+            status = ValidationStatus.SUPPORTED
+        else:
+            status = ValidationStatus.UNRESOLVED
+        reasons = list(
+            dict.fromkeys(
+                code
+                for row in anchor_results
+                for code in row.get("reason_codes") or []
+            )
+        )
+        return {
+            "hand": normalized.hand_id,
+            "epoch": normalized.epoch_id,
+            "street": normalized.street,
+            "expected_actor": normalized.actor,
+            "seat": normalized.seat,
+            "candidate_path": [dict(row) for row in hypothesis_path],
+            "canonical_start_stack": normalized.canonical_start_stack,
+            "stack_before": stack_before,
+            "contribution_before": contribution_before,
+            "contribution_after": contribution_after,
+            "predicted_stack_immediately_after": stack_after,
+            "predicted_pot_immediately_after": int(pot_after),
+            "anchor_results": anchor_results,
+            "candidate_math_status": status.value,
+            "reason_codes": reasons,
+            "relevant_deltas": {
+                "candidate_stack_delta": (
+                    None
+                    if stack_before is None or stack_after is None
+                    else int(stack_after - stack_before)
+                ),
+                "candidate_contribution_delta": (
+                    None
+                    if contribution_before is None or contribution_after is None
+                    else int(contribution_after - contribution_before)
+                ),
+            },
+            "math_state_overwritten": False,
+        }
 
     @staticmethod
     def compare_stack_observation(
@@ -642,10 +1468,16 @@ class ContinuousChipAccountingEngine:
         stack_observations: Mapping[Any, int] | None = None,
         ending_stack_observations: Mapping[Any, int] | None = None,
         occupant_ids: Mapping[Any, str] | None = None,
+        uncertain_players: Sequence[str] = (),
         completed: bool = True,
         budget_available: bool = True,
     ) -> dict[str, Any]:
         original = deepcopy(dict(hand))
+        canonical_start = get_canonical_hand_start_state(original)
+        canonical_start_locked = bool(
+            isinstance(original.get("canonical_hand_start_state"), Mapping)
+            and original.get("canonical_hand_start_state", {}).get("fingerprint")
+        )
         hand_id = str(original.get("hand_id") or f"shadow_hand_{len(self.hand_reports) + 1}")
         initialization = deepcopy(dict(original.get("first_hand_initialization") or {}))
         if initialization and not bool(initialization.get("terminal_before_assembly")):
@@ -661,7 +1493,24 @@ class ContinuousChipAccountingEngine:
         seat_map = self._seat_map(original, players)
         player_to_seat = {actor: seat for seat, actor in seat_map.items()}
         observed_starts = _starting_stacks(original)
-        observed_starts.update(self._observations_by_actor(stack_observations or {}, seat_map))
+        explicit_start_observations = self._observations_by_actor(
+            stack_observations or {}, seat_map
+        )
+        observed_starts.update(explicit_start_observations)
+        stage6_carry_projection = dict(
+            original.get("stage6_previous_hand_carry_projection") or {}
+        )
+        stage6_stack_view = build_stage6_effective_reconstruction_stack_view(
+            observed_starts,
+            stage6_carry_projection,
+            active_players=players,
+            fresh_current_hand_stacks=explicit_start_observations,
+        )
+        carry_quarantine_players = set(stage6_stack_view["blocked_players"])
+        stage6_stack_decisions = {
+            str(row["actor"]): dict(row)
+            for row in stage6_stack_view["decisions"]
+        }
         occupant_map = {
             seat: self._occupant_id(seat, actor, occupant_ids or {})
             for seat, actor in seat_map.items()
@@ -676,10 +1525,49 @@ class ContinuousChipAccountingEngine:
             occupant = occupant_map.get(seat, f"actor:{actor}") if seat is not None else f"actor:{actor}"
             observed = _safe_int(observed_starts.get(actor))
             carry = self._carry_by_seat.get(seat) if seat is not None else None
-            selected = observed
+            selected = (
+                stage6_stack_view["effective_reconstruction_stacks"].get(actor)
+                if canonical_start_locked
+                else observed
+            )
             source = "production_observation" if observed is not None else "unknown"
             decision = "fresh_seed"
-            if carry is not None and carry.occupant_id != occupant:
+            if canonical_start_locked:
+                stack_decision = stage6_stack_decisions.get(actor, {})
+                source = str(stack_decision.get("source") or "unknown")
+                decision = str(
+                    stack_decision.get("decision")
+                    or "STACK_AUTHORITY_UNKNOWN"
+                ).lower()
+                if (
+                    carry is not None
+                    and carry.trusted
+                    and carry.occupant_id == occupant
+                    and selected is not None
+                ):
+                    comparison = self.compare_stack_observation(
+                        actor=actor,
+                        predicted=carry.stack,
+                        observed=selected,
+                        phase="hand_start",
+                    )
+                    observations.append(comparison)
+                    if comparison["status"] == ValidationStatus.CONTRADICTED.value:
+                        comparison_context = {
+                            key: value
+                            for key, value in comparison.items()
+                            if key != "status"
+                        }
+                        diagnostics.append(
+                            self._diagnostic(
+                                ValidationStatus.CONTRADICTED,
+                                "stack_observation_mismatch",
+                                "Canonical start disagrees with the retained mathematical carry; carry was not applied.",
+                                observation_status=comparison["status"],
+                                **comparison_context,
+                            )
+                        )
+            elif carry is not None and carry.occupant_id != occupant:
                 diagnostics.append(
                     self._diagnostic(
                         ValidationStatus.WEAK,
@@ -742,6 +1630,18 @@ class ContinuousChipAccountingEngine:
                 }
             )
 
+        for actor in sorted(carry_quarantine_players):
+            diagnostics.append(
+                self._diagnostic(
+                    ValidationStatus.UNRESOLVED,
+                    "math_unclosed_previous_hand_carry_blocked",
+                    "The locked Stage-5 value is retained for provenance but excluded from Stage-6 chip math.",
+                    actor=actor,
+                    source_hand_id=stage6_carry_projection.get("source_hand_id"),
+                    canonical_start_rewritten=False,
+                )
+            )
+
         validation_input = deepcopy(original)
         validation_input["hh_like_canonical_order"] = [
             {"event": deepcopy(event)} for event in events
@@ -751,6 +1651,9 @@ class ContinuousChipAccountingEngine:
         }
         formal = self.validator.validate_hand(validation_input)
         states: dict[str, PlayerChipState] = {}
+        player_scoped_uncertainty = {
+            str(actor) for actor in uncertain_players if str(actor) in players
+        } | carry_quarantine_players
         for actor in players:
             seat = player_to_seat.get(actor)
             decision = next(row for row in carry_decisions if row["actor"] == actor)
@@ -763,6 +1666,18 @@ class ContinuousChipAccountingEngine:
             )
             if math_starts.get(actor) is None:
                 states[actor].unresolved.append({"code": "starting_stack_unknown"})
+            if actor in player_scoped_uncertainty:
+                states[actor].unresolved.append(
+                    {"code": "unresolved_reconstruction_action"}
+                )
+                diagnostics.append(
+                    self._diagnostic(
+                        ValidationStatus.UNRESOLVED,
+                        "player_scoped_reconstruction_uncertainty",
+                        "An unresolved reconstructed action quarantines only this player's calculated carry.",
+                        actor=actor,
+                    )
+                )
 
         if initialization:
             initialization_timeline.append({
@@ -886,6 +1801,13 @@ class ContinuousChipAccountingEngine:
                         ),
                     }
                 if str(row.get("status")) == ValidationStatus.CONTRADICTED.value:
+                    if state is not None:
+                        state.unresolved.append(
+                            {
+                                "code": "formal_action_math_contradiction",
+                                "event_ref": event_ref,
+                            }
+                        )
                     diagnostics.append(
                         self._diagnostic(
                             ValidationStatus.CONTRADICTED,
@@ -898,6 +1820,13 @@ class ContinuousChipAccountingEngine:
                         )
                     )
                 elif str(row.get("status")) == ValidationStatus.UNRESOLVED.value:
+                    if state is not None:
+                        state.unresolved.append(
+                            {
+                                "code": "formal_action_amount_or_state_unresolved",
+                                "event_ref": event_ref,
+                            }
+                        )
                     diagnostics.append(
                         self._diagnostic(
                             ValidationStatus.UNRESOLVED,
@@ -1072,9 +2001,9 @@ class ContinuousChipAccountingEngine:
         if outstanding < 0:
             diagnostics.append(
                 self._diagnostic(
-                    ValidationStatus.CONTRADICTED,
-                    "payouts_exceed_net_pot",
-                    "Observed payouts create chips beyond effective contributions.",
+                    ValidationStatus.WEAK,
+                    "payouts_exceed_incomplete_contribution_ledger",
+                    "Observed payouts exceed the retained contribution stream; missing actions remain unresolved and no chips are invented.",
                     net_pot=net_pot,
                     payouts=payouts,
                     excess=abs(outstanding),
@@ -1083,9 +2012,9 @@ class ContinuousChipAccountingEngine:
         elif completed and payouts > 0 and payouts != net_pot:
             diagnostics.append(
                 self._diagnostic(
-                    ValidationStatus.CONTRADICTED,
-                    "pot_accounting_contradiction",
-                    "Completed-hand payouts do not equal effective contributions.",
+                    ValidationStatus.WEAK,
+                    "incomplete_settlement_or_return_stream",
+                    "Observed payouts do not close the retained contribution stream; a missing payout or uncalled return remains unresolved.",
                     net_pot=net_pot,
                     payouts=payouts,
                     outstanding_pot=outstanding,
@@ -1153,7 +2082,11 @@ class ContinuousChipAccountingEngine:
                     )
                 )
 
-        pots = self._pot_slices(states, payout_rows)
+        pots = self._pot_slices(
+            states,
+            payout_rows,
+            unattributed_ante_chips=unattributed_ante,
+        )
         pots_by_id = {str(pot.get("pot_id")): pot for pot in pots}
         for pot_id, rows in payout_rows.items():
             if pot_id not in pots_by_id:
@@ -1166,7 +2099,7 @@ class ContinuousChipAccountingEngine:
                         payouts=[dict(row) for row in rows],
                     )
                 )
-        if completed and payouts > 0:
+        if completed and payouts > 0 and payouts == net_pot:
             for pot in pots:
                 pot_id = str(pot.get("pot_id") or "")
                 observed_total = sum(
@@ -1237,8 +2170,9 @@ class ContinuousChipAccountingEngine:
                     and int(_safe_int(row.get("source_frame_index")) or 0)
                     <= int(observed_frame)
                 ]
-                if before_or_at:
-                    candidates = before_or_at
+                # Never compare an early visual observation with a future
+                # round-close checkpoint from the same street.
+                candidates = before_or_at
             checkpoint = candidates[-1] if candidates else None
             expected_math = (
                 _safe_int(checkpoint.get("pot_math_expected_chips"))
@@ -1250,6 +2184,12 @@ class ContinuousChipAccountingEngine:
                     row
                     for row in event_math
                     if str(row.get("street") or "") == observed_street
+                    and (
+                        observed_frame is None
+                        or _safe_int(row.get("source_frame_index")) is not None
+                        and int(_safe_int(row.get("source_frame_index")) or 0)
+                        <= int(observed_frame)
+                    )
                 ]
                 if street_events:
                     expected_math = _safe_int(
@@ -1270,43 +2210,95 @@ class ContinuousChipAccountingEngine:
                 observation.get("merge_frame_pos")
             )
             pot_reconciliations.append(reconciled)
-            if (
+            contribution_conflict = bool(
                 reconciled.get("pot_reconciliation_status")
                 == PotReconciliationStatus.CONTRADICTED.value
                 and any(
                     str(row.get("code")) == "POT_CONTRIBUTION_CONFLICT"
                     for row in reconciled.get("diagnostics") or []
                 )
-            ):
+            )
+            if contribution_conflict:
+                comparison_is_closed = bool(
+                    reconciled.get("betting_round_closed")
+                    and not reconciled.get("comparison_deferred")
+                )
+                difference = _safe_int(reconciled.get("difference_chips"))
                 diagnostics.append(
                     self._diagnostic(
-                        ValidationStatus.CONTRADICTED,
-                        "POT_CONTRIBUTION_CONFLICT",
-                        "Closed-round visual pot disagrees with the contribution ledger; the ledger was not rewritten.",
+                        ValidationStatus.WEAK,
+                        (
+                            "POT_BELOW_LEDGER_MISSING_RETURN_UNRESOLVED"
+                            if comparison_is_closed
+                            and difference is not None
+                            and difference < 0
+                            else "POT_EXCEEDS_INCOMPLETE_CONTRIBUTION_LEDGER"
+                            if comparison_is_closed
+                            else "OPEN_ROUND_POT_COMPARISON_DEFERRED"
+                        ),
+                        (
+                            "Closed visual pot is below the retained contribution ledger; a missing uncalled return remains unresolved."
+                            if comparison_is_closed
+                            and difference is not None
+                            and difference < 0
+                            else "Closed visual pot exceeds the retained contribution ledger; missing actions remain unresolved."
+                            if comparison_is_closed
+                            else "Open-round pot observation cannot contradict an incomplete contribution ledger; comparison remains diagnostic."
+                        ),
                         expected_math=reconciled.get("pot_math_expected_chips"),
                         top_observed=reconciled.get("pot_top_observed_chips"),
                         center_observed=reconciled.get("pot_center_observed_chips"),
                         difference=reconciled.get("difference_chips"),
                         street=observed_street,
                         source_frame_index=observed_frame,
+                        comparison_deferred=not comparison_is_closed,
                         ledger_overwritten=False,
                         invented_actions=False,
                     )
                 )
         math_status = self._status_from_diagnostics(diagnostics, states)
-        trusted_carry = math_status is MathStatus.MATH_CLOSED
+        blocking_statuses = {
+            ValidationStatus.WEAK.value,
+            ValidationStatus.UNRESOLVED.value,
+            ValidationStatus.CONTRADICTED.value,
+        }
+        player_diagnostic_blockers = {
+            str((row.get("context") or {}).get("actor") or "")
+            for row in diagnostics
+            if str(row.get("status") or "") in blocking_statuses
+            and str((row.get("context") or {}).get("actor") or "") in states
+        }
+        global_carry_blockers = [
+            row
+            for row in diagnostics
+            if str(row.get("status") or "") in blocking_statuses
+            and str(row.get("code") or "") == "chip_conservation_contradiction"
+        ]
         carry_output: list[dict[str, Any]] = []
         for state in states.values():
             if state.seat_id is None or not state.active:
                 continue
+            player_trusted = bool(
+                state.current_stack is not None
+                and not state.contradictions
+                and not state.unresolved
+                and state.actor not in player_diagnostic_blockers
+                and not global_carry_blockers
+            )
             carry = CarryState(
                 seat_id=state.seat_id,
                 actor=state.actor,
                 occupant_id=state.occupant_id,
                 stack=state.current_stack,
                 source_hand_id=hand_id,
-                trusted=bool(trusted_carry and state.current_stack is not None),
-                block_reason=None if trusted_carry else math_status.value,
+                trusted=player_trusted,
+                block_reason=(
+                    None
+                    if player_trusted
+                    else "MATH_UNCLOSED_PREVIOUS_HAND_CARRY_BLOCKED"
+                    if state.unresolved
+                    else math_status.value
+                ),
             )
             self._carry_by_seat[state.seat_id] = carry
             carry_output.append(
@@ -1319,6 +2311,9 @@ class ContinuousChipAccountingEngine:
                     "block_reason": carry.block_reason,
                 }
             )
+        trusted_carry = bool(
+            carry_output and all(bool(row.get("trusted")) for row in carry_output)
+        )
 
         checkpoint_reasons = self._checkpoint_reasons(diagnostics, carry_decisions)
         predicted_by_seat = {
@@ -1410,6 +2405,24 @@ class ContinuousChipAccountingEngine:
             "production_stack_reads_disabled": False,
             "gpt_api_calls": 0,
             "hand_id": hand_id,
+            "canonical_start_state_fingerprint": canonical_start.get("fingerprint"),
+            "stage6_effective_reconstruction_stack_view": deepcopy(
+                stage6_stack_view
+            ),
+            "math_start_state": {
+                "seat_to_player": deepcopy(canonical_start.get("seat_to_player") or {}),
+                "starting_stacks_pre_forced": deepcopy(
+                    canonical_start.get("starting_stacks_pre_forced") or {}
+                ),
+                "monetary_calculation_stacks": deepcopy(math_starts),
+                "forced_bets": deepcopy(canonical_start.get("forced_bets") or []),
+                "ante": deepcopy(canonical_start.get("ante") or {}),
+                "small_blind": deepcopy(canonical_start.get("small_blind") or {}),
+                "big_blind": deepcopy(canonical_start.get("big_blind") or {}),
+                "active_players": list(canonical_start.get("active_players") or []),
+                "button_seat": canonical_start.get("button_seat"),
+                "positions": deepcopy(canonical_start.get("positions") or {}),
+            },
             "first_hand_initialization": (
                 {**initialization, "timeline": initialization_timeline}
                 if initialization else None
@@ -1540,6 +2553,8 @@ class ContinuousChipAccountingEngine:
     def _pot_slices(
         states: Mapping[str, PlayerChipState],
         payouts: Mapping[str, Sequence[Mapping[str, Any]]],
+        *,
+        unattributed_ante_chips: int = 0,
     ) -> list[dict[str, Any]]:
         contributions = {
             actor: state.effective_contribution
@@ -1584,6 +2599,22 @@ class ContinuousChipAccountingEngine:
                 )
             else:
                 merged_layers.append(dict(layer))
+        ante_chips = max(0, int(unattributed_ante_chips or 0))
+        if ante_chips:
+            if not merged_layers:
+                contributors = sorted(states)
+                merged_layers.append({
+                    "cap": 0,
+                    "amount": ante_chips,
+                    "contributors": contributors,
+                    "eligible_players": [
+                        actor for actor in contributors if not states[actor].folded
+                    ],
+                })
+            else:
+                merged_layers[0]["amount"] = int(
+                    merged_layers[0].get("amount") or 0
+                ) + ante_chips
         pots: list[dict[str, Any]] = []
         for index, layer in enumerate(merged_layers):
             pot_id = "main" if index == 0 else f"side_{index}"
@@ -1658,8 +2689,12 @@ __all__ = [
     "CheckpointPolicy",
     "CheckpointRequest",
     "ContinuousChipAccountingEngine",
+    "HypothesisChipConstraints",
+    "KnownChipEvent",
     "MATH_LAYER_NAME",
     "MATH_LAYER_VERSION",
     "MathStatus",
     "PlayerChipState",
+    "TrustedChipAnchor",
+    "build_stage6_effective_reconstruction_stack_view",
 ]

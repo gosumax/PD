@@ -367,7 +367,9 @@ def test_short_all_in_does_not_reopen_raise_rights() -> None:
     model = fresh_round(("A", "B", "C"), stack=1_000, order=False)
     model.apply(SemanticType.RAISE_TO, "A", 300)
     model.apply(SemanticType.CALL, "B", 300)
-    model.players["C"].stack_remaining = 400
+    # C already has the 100-chip big blind in the street contribution, so a
+    # raise-to 400 exhausts exactly 300 remaining chips.
+    model.players["C"].stack_remaining = 300
     short = model.apply(SemanticType.RAISE_TO_ALL_IN, "C", 400)
     assert short.short_all_in is True
     assert {"A", "B"} <= model.reopen_blocked

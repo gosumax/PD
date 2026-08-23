@@ -29,7 +29,30 @@ class ParserMeta(BaseModel):
     # Calibrated per-seat chip-sizing observations.  These boxes never classify
     # action types; local numeric OCR runs only after a cheap temporal change.
     action_bet_debug: Dict[str, Any] = Field(default_factory=dict)
+    # Tournament/table overlays are deliberately separated from betting OCR.
+    # A reward amount such as ``2250`` must never enter action sizing merely
+    # because it is numeric.
+    table_visual_event_debug: Dict[str, Any] = Field(default_factory=dict)
     showdown_overlay_debug: Dict[str, Any] = Field(default_factory=dict)
+
+
+class TableVisualEventObservation(BaseModel):
+    """One non-betting PokerDom table/tournament overlay observation."""
+
+    event_type: str
+    frame_index: int
+    timestamp_sec: Optional[float] = None
+    confidence: float = 0.0
+    raw_text: str = ""
+    numeric_value: Optional[int] = None
+    affected_seats: List[int] = Field(default_factory=list)
+    source_roi: Optional[str] = None
+    source_rect: Optional[List[int]] = None
+    occurrence_id: Optional[str] = None
+    is_new_occurrence: bool = True
+    excludes_betting_sizing: bool = True
+    excludes_stack_reconstruction: bool = False
+    visual_features: Dict[str, Any] = Field(default_factory=dict)
 
 
 class TableContext(BaseModel):
@@ -67,6 +90,8 @@ class TableContext(BaseModel):
     flop: List[str] = Field(default_factory=list)
     turn: Optional[str] = None
     river: Optional[str] = None
+    physical_board_street: str = "preflop"
+    board_slots: Dict[str, Any] = Field(default_factory=dict)
     board_confidence: float = 0.0
     board_source: Optional[str] = None
     # Chat-first fields
@@ -92,6 +117,7 @@ class TableContext(BaseModel):
     chat_reconstruction_scan_stop_block: Optional[str] = None
     chat_pattern_stats: Dict[str, int] = Field(default_factory=dict)
     chat_events: List[Dict] = Field(default_factory=list)
+    table_visual_events: List[TableVisualEventObservation] = Field(default_factory=list)
     hand_id: Optional[str] = None
     hand_number_raw: Optional[str] = None
     hand_number: Optional[str] = None
@@ -175,6 +201,10 @@ class ShownCardInfo(BaseModel):
     frame_index: Optional[int] = None
     hand_number: Optional[str] = None
     source: str = "visual_card_asset_match"
+    card_slots: List[Dict[str, Any]] = Field(default_factory=list)
+    trigger: str = "unknown"
+    trigger_frame_index: Optional[int] = None
+    authoritative: bool = False
 
 
 class ShowdownOverlayObservation(BaseModel):

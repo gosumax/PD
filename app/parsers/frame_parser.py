@@ -72,11 +72,20 @@ from app.parsers.state_aware_cache import (
     StateAwareParserCache,
 )
 from app.vision.pipeline import VisionPipeline
-from app.vision.sitout import DEFAULT_SITOUT_REFERENCE_DIR, SitoutTemplateMatcher
+from app.vision.sitout import (
+    DEFAULT_SITOUT_REFERENCE_DIR,
+    SeatState,
+    SitoutTemplateMatcher,
+    SitoutTemporalConsensus,
+)
 from app.vision.showdown_overlay import (
     ShowdownOccurrenceTracker,
     ShowdownOverlayDetector,
     ShowdownOverlayState,
+)
+from app.vision.table_events import (
+    TABLE_VISUAL_EVENT_ROIS,
+    TableVisualEventDetector,
 )
 from app.roi.chat_blocks import (
     ChatBlock,
@@ -150,10 +159,24 @@ class FrameParser:
         )
         self.card_matcher = PokerDomCardMatcher()
         self.visual_card_state = VisualCardState(self.card_matcher.match)
+        self._visual_card_lifetime_stats: Dict[str, int] = {
+            "hand_resets": 0,
+            "authoritative_slots_locked_before_reset": 0,
+            "roi_checks": 0,
+            "detector_calls": 0,
+            "cache_hits": 0,
+            "exact_matcher_calls": 0,
+            "exact_match_cache_hits": 0,
+        }
         self.showdown_overlay_detector = ShowdownOverlayDetector()
+        self.table_visual_event_detector = TableVisualEventDetector()
         self.showdown_occurrence_tracker = ShowdownOccurrenceTracker()
         self._showdown_overlay_current: Dict[int, Dict[str, Any]] = {}
         self._showdown_overlay_released_seats: set[int] = set()
+        self._card_participants: set[str] = set()
+        self._card_folded_players: set[str] = set()
+        self._card_all_in_players: set[str] = set()
+        self._card_result_seen = False
         self.central_ante_pot_reader = StageAwareCentralROIReader()
         try:
             sitout_threshold = float(os.getenv("SITOUT_TEMPLATE_THRESHOLD", "0.80"))
@@ -162,6 +185,21 @@ class FrameParser:
         self.sitout_matcher = SitoutTemplateMatcher(
             os.getenv("SITOUT_REFERENCE_DIR", str(DEFAULT_SITOUT_REFERENCE_DIR)),
             threshold=sitout_threshold,
+        )
+        try:
+            sitout_confirm = int(os.getenv("SITOUT_CONFIRM_OBSERVATIONS", "3"))
+        except ValueError:
+            sitout_confirm = 3
+        try:
+            sitout_release = int(
+                os.getenv("SITOUT_ACTIVE_CONFIRM_OBSERVATIONS", "3")
+            )
+        except ValueError:
+            sitout_release = 3
+        self.sitout_consensus = SitoutTemporalConsensus(
+            confirmation_observations=sitout_confirm,
+            active_confirmation_observations=sitout_release,
+            release_confidence=max(0.0, sitout_threshold - 0.15),
         )
         self._hand_number_last_frame_index: Optional[int] = None
         default_manual_path = str(DEFAULT_MANUAL_TABLE_ROI_PATH)
@@ -747,6 +785,13 @@ class FrameParser:
 
     def get_state_aware_stats(self) -> Dict[str, Any]:
         stats = self.state_aware.stats()
+        card_stats = dict(self._visual_card_lifetime_stats)
+        for key, value in self.visual_card_state.presence_stats.items():
+            card_stats[key] = int(card_stats.get(key, 0)) + int(value)
+        card_stats["authoritative_slots_current"] = len(self.visual_card_state.locked_slots)
+        card_stats["api_calls"] = 0
+        card_stats["method"] = "local_pokerdom_assets_and_temporal_consensus"
+        stats["visual_cards"] = card_stats
         stats["gating_policy"] = {
             "chat_blocks": bool(self.enable_chat_block_reconstruction),
             "chat_full_frame": not bool(self.enable_chat_block_reconstruction),
@@ -762,6 +807,17 @@ class FrameParser:
             "shadow_hand_epoch_resets_cache": False,
         }
         return stats
+
+    def _reset_visual_card_state(self) -> None:
+        self._visual_card_lifetime_stats["hand_resets"] += 1
+        self._visual_card_lifetime_stats["authoritative_slots_locked_before_reset"] += len(
+            self.visual_card_state.locked_slots
+        )
+        for key, value in self.visual_card_state.presence_stats.items():
+            self._visual_card_lifetime_stats[key] = int(
+                self._visual_card_lifetime_stats.get(key, 0)
+            ) + int(value)
+        self.visual_card_state.reset()
 
     def _ocr_read(self, image_region: np.ndarray, *, mode: str = "default", entity: str = "unknown") -> Any:
         """Call OCR with opt-in diagnostic context while preserving fake-engine compatibility."""
@@ -2463,11 +2519,17 @@ class FrameParser:
 
         self._parse_hand_number(image, result)
         if result.table_context.hand_number_boundary_emitted:
-            self.visual_card_state.reset()
+            self._reset_visual_card_state()
+            self.table_visual_event_detector.reset()
             self.showdown_occurrence_tracker.reset()
             self._showdown_overlay_current.clear()
             self._showdown_overlay_released_seats.clear()
+            self._card_participants.clear()
+            self._card_folded_players.clear()
+            self._card_all_in_players.clear()
+            self._card_result_seen = False
         self._parse_visual_board(image, result)
+        self._parse_table_visual_events(image, result)
 
         # Parse all sections
         # Chat-first: parse chat region first if available
@@ -2477,6 +2539,54 @@ class FrameParser:
             self._state_hand_changed_this_frame = self.state_aware.observe_events(
                 result.table_context.chat_events
             )
+            if (
+                self._state_hand_changed_this_frame
+                and not result.table_context.hand_number_boundary_emitted
+            ):
+                # A chat/event HandEpoch boundary is authoritative even when
+                # hand-number OCR is temporarily unavailable. Clear stale
+                # card state and re-observe this frame's (normally empty)
+                # board instead of leaking the previous hand.
+                self._reset_visual_card_state()
+                self.table_visual_event_detector.reset()
+                result.table_context.table_visual_events = []
+                self.showdown_occurrence_tracker.reset()
+                self._showdown_overlay_current.clear()
+                self._showdown_overlay_released_seats.clear()
+                self._card_participants.clear()
+                self._card_folded_players.clear()
+                self._card_all_in_players.clear()
+                self._card_result_seen = False
+                # The event boundary can be visible in chat while the table is
+                # still rendering the previous hand's board.  Do not seed the
+                # new hand with that stale boundary-frame image.  The next
+                # independent frame may start the normal two-frame presence
+                # consensus again.
+                result.table_context.street = "preflop"
+                result.table_context.physical_board_street = "preflop"
+                result.table_context.flop_present = False
+                result.table_context.turn_present = False
+                result.table_context.river_present = False
+                result.table_context.board = []
+                result.table_context.flop = []
+                result.table_context.turn = None
+                result.table_context.river = None
+                result.table_context.board_slots = self.visual_card_state.board_slot_records()
+                result.table_context.board_confidence = 0.0
+                result.table_context.board_source = None
+                for event in result.table_context.chat_events:
+                    if isinstance(event, dict):
+                        event.pop("physical_board_street", None)
+                        event.pop("physical_board_evidence_source", None)
+                result.parser_meta.visual_cards_debug["board"] = {
+                    "hand": result.table_context.hand_number,
+                    "street": "preflop",
+                    "presence": {"flop": False, "turn": False, "river": False},
+                    "slots": dict(result.table_context.board_slots),
+                    "quarantined_boundary_frame": True,
+                    "quarantine_reason": "chat_epoch_boundary_before_clean_table_frame",
+                    "source": None,
+                }
             self._nick_coarse_chat_event_override = bool(
                 result.table_context.chat_new_lines or result.table_context.chat_first_seen_lines
             )
@@ -2591,26 +2701,18 @@ class FrameParser:
         return result
 
     def _enforce_visual_street(self, result: FrameResult) -> None:
-        """Keep chat actions on the street proven by the monotonic visual board."""
-        street = result.table_context.street
-        allowed_marker = {
-            "preflop": set(),
-            "flop": {"street_flop"},
-            "turn": {"street_flop", "street_turn"},
-            "river": {"street_flop", "street_turn", "street_river"},
-        }[street]
-        action_types = {"checks", "bets", "calls", "raises", "raises_to", "folds", "all_in", "all_in_to"}
-        filtered = []
+        """Publish physical board evidence without bypassing the street gate.
+
+        Betting-round closure, adjacency and pending responders remain the
+        HandAssembler/primary-betting layer's responsibility.  Visual board
+        presence can corroborate a transition, but cannot rewrite an action's
+        authoritative street or delete a conflicting marker.
+        """
+        physical_street = result.table_context.physical_board_street
         for event in result.table_context.chat_events:
-            event_type = str(event.get("event_type") or "")
-            if event_type.startswith("street_") and event_type not in allowed_marker:
-                continue
-            if event_type in action_types:
-                event["street"] = street
-                event["street_hint_source"] = ASSET_SOURCE
-            filtered.append(event)
-        result.table_context.chat_events = filtered
-        self.chat_parser.current_street = street
+            if isinstance(event, dict):
+                event["physical_board_street"] = physical_street
+                event["physical_board_evidence_source"] = PRESENCE_SOURCE
 
     def _compute_file_hash(self, path: str) -> str:
         """Compute MD5 hash of file."""
@@ -5008,8 +5110,21 @@ class FrameParser:
         candidates: Dict[int, Dict[str, Any]] = {}
         for seat_no in range(1, seat_count + 1):
             zones = self.roi_template.get_all_seat_zones(seat_no)
-            status_zone = zones.get("showdown_status")
-            info_zone = zones.get("showdown_info_bar")
+            # Some calibrated layouts intentionally leave the optional
+            # showdown zones unset.  PokerDom overlays replace the ordinary
+            # nick/stack rows in the same seat band, so those calibrated ROIs
+            # are a safe visual-gate fallback (OCR still runs only after the
+            # pale/color overlay gate fires).
+            status_zone = (
+                zones.get("showdown_status")
+                or zones.get("nick")
+                or zones.get("name")
+            )
+            info_zone = (
+                zones.get("showdown_info_bar")
+                or zones.get("stack")
+                or zones.get("stack_chips")
+            )
             status_crop = self._crop_roi(image, status_zone) if status_zone is not None else None
             info_crop = self._crop_roi(image, info_zone) if info_zone is not None else None
             candidates[seat_no] = {
@@ -5017,6 +5132,10 @@ class FrameParser:
                 "info_zone": info_zone,
                 "status_crop": status_crop,
                 "info_crop": info_crop,
+                "roi_fallback": {
+                    "status_from_nick": zones.get("showdown_status") is None,
+                    "info_from_stack": zones.get("showdown_info_bar") is None,
+                },
                 "features": self.showdown_overlay_detector.inspect(status_crop, info_crop),
             }
         green_candidate_count = sum(
@@ -5043,6 +5162,7 @@ class FrameParser:
             debug_row: Dict[str, Any] = {
                 "visual_gate_active": bool(features.active),
                 "visual_features": features.as_dict(),
+                "roi_fallback": dict(candidate.get("roi_fallback") or {}),
                 "same_color_status_candidates": int(same_color_count),
                 "status_context_supported": status_context_supported,
                 "ocr_performed": False,
@@ -6355,10 +6475,29 @@ class FrameParser:
             crop = self._crop_roi(image, zones[stack_zone_name], anchor="content")
             if crop is not None and crop.size > 0:
                 sitout_match = self.sitout_matcher.match(crop)
-                sitout_detected = bool(sitout_match.detected)
-                seat.sitout_evidence = sitout_match.as_dict()
+                sitout_status = self.sitout_consensus.observe(
+                    seat=int(seat_no),
+                    frame_index=int(frame_idx),
+                    match=sitout_match,
+                    # A raw non-match is deliberately not an ACTIVE signal.
+                    # The status rectangle can disappear during PokerDom UI
+                    # transitions while the player remains sat out.
+                    active_evidence=False,
+                )
+                sitout_detected = bool(sitout_status.confirmed)
+                # A raw positive overlay is enough to withhold its fake numeric
+                # OCR, but only temporal confirmation changes the seat state or
+                # enables automatic poker actions.
+                sitout_stack_hidden = bool(
+                    sitout_match.detected or sitout_status.confirmed
+                )
+                seat.sitout_evidence = {
+                    **sitout_match.as_dict(),
+                    **sitout_status.as_dict(),
+                    "raw_template_detected": bool(sitout_match.detected),
+                }
                 if sitout_detected:
-                    seat.seat_state = "SITOUT"
+                    seat.seat_state = SeatState.SITOUT.value
                     seat.stack_visible = False
                     seat.stack_trusted = False
                     seat.stack_state_reason = "sitout_overlay"
@@ -6366,7 +6505,13 @@ class FrameParser:
                     seat.stack_chips_raw = None
                     seat.stack_bb = None
                     seat.stack_bb_raw = None
+                elif sitout_stack_hidden:
+                    seat.seat_state = SeatState.ACTIVE.value
+                    seat.stack_visible = False
+                    seat.stack_trusted = False
+                    seat.stack_state_reason = "sitout_candidate_unconfirmed"
                 else:
+                    seat.seat_state = SeatState.ACTIVE.value
                     seat.stack_visible = True
                 stack_roi_decision = self.state_aware.evaluate_roi(
                     key=f"seat:{seat_no}:stack",
@@ -6563,12 +6708,12 @@ class FrameParser:
                 if (
                     int(seat_no) in self._showdown_overlay_released_seats
                     and not occluded_stack_now
-                    and not sitout_detected
+                    and not sitout_stack_hidden
                 ):
                     # First clear frame is an authoritative resampling point;
                     # never certify a pre-overlay cache value as this frame.
                     should_read_stack = True
-                if sitout_detected:
+                if sitout_stack_hidden:
                     # The overlay physically replaces the stack; neither OCR nor
                     # a frame-local cache value is an observation of this frame.
                     should_read_stack = False
@@ -6891,7 +7036,7 @@ class FrameParser:
 
                 if (
                     not stack_success
-                    and not sitout_detected
+                    and not sitout_stack_hidden
                     and not occluded_stack_now
                     and not stack_overlay_filtered
                 ):
@@ -6932,7 +7077,7 @@ class FrameParser:
 
                 if (
                     not stack_success
-                    and not sitout_detected
+                    and not sitout_stack_hidden
                     and not occluded_stack_now
                     and not stack_overlay_filtered
                 ):
@@ -6959,7 +7104,7 @@ class FrameParser:
 
                 if (
                     not stack_success
-                    and not sitout_detected
+                    and not sitout_stack_hidden
                     and not occluded_stack_now
                     and not stack_overlay_filtered
                     and smoothing_stack_candidate is not None
@@ -7075,7 +7220,7 @@ class FrameParser:
                     else:
                         stack_missing_reason = "unresolved"
 
-                if not sitout_detected and (stack_overlay_filtered or occluded_stack_now):
+                if not sitout_stack_hidden and (stack_overlay_filtered or occluded_stack_now):
                     # Preserve the last certified value only as internal history.
                     # The current frame is explicitly unavailable, never a cached
                     # or OCR-trusted observation, so downstream delta math bridges
@@ -7094,13 +7239,19 @@ class FrameParser:
                     seat.stack_trusted = False
                     seat.stack_state_reason = "stack_overlay_occluded"
 
-                if sitout_detected:
+                if sitout_stack_hidden:
                     stack_success = False
                     stack_value = None
                     stack_text = None
                     stack_conf = 0.0
-                    stack_state_label = "sitout"
-                    stack_missing_reason = "sitout_overlay"
+                    stack_state_label = (
+                        "sitout" if sitout_detected else "sitout_candidate"
+                    )
+                    stack_missing_reason = (
+                        "sitout_overlay"
+                        if sitout_detected
+                        else "sitout_candidate_unconfirmed"
+                    )
                     stack_no_retry_missing = False
                     stack_ocr_garbage = False
                     seat.stack_chips = None
@@ -7560,51 +7711,187 @@ class FrameParser:
         return "unknown"
 
     def _parse_shown_cards(self, image: np.ndarray, result: FrameResult) -> None:
-        """Parse shown cards from all seats."""
-        for seat in result.seats:
+        """Read targeted shown-card ROIs only after a hand-state trigger."""
+        participants = getattr(self, "_card_participants", set())
+        folded_players = getattr(self, "_card_folded_players", set())
+        all_in_players = getattr(self, "_card_all_in_players", set())
+        result_seen = bool(getattr(self, "_card_result_seen", False))
+
+        def actor_of(event: Dict[str, Any]) -> str:
+            return str(
+                event.get("nick_resolved")
+                or event.get("nick_raw")
+                or event.get("actor")
+                or ""
+            ).strip()
+
+        explicit_show_players: set[str] = set()
+        for event in result.table_context.chat_events:
+            if not isinstance(event, dict):
+                continue
+            event_type = str(event.get("event_type") or "").strip().lower()
+            actor = actor_of(event)
+            actor_key = actor.casefold()
+            if actor and event_type in {
+                "posts_ante", "posts_small_blind", "posts_big_blind",
+                "folds", "calls", "checks", "bets", "raises", "raises_to",
+                "is_all_in", "all_in", "all_in_to", "shows", "shows_hand",
+            }:
+                participants.add(actor_key)
+            if actor and event_type == "folds":
+                folded_players.add(actor_key)
+            if actor and event_type in {"is_all_in", "all_in", "all_in_to"}:
+                all_in_players.add(actor_key)
+            if actor and event_type in {"shows", "shows_hand"}:
+                explicit_show_players.add(actor_key)
+            if event_type in {
+                "collected_main_pot", "collected_side_pot",
+                "collected_main_pot_with_hand", "doesnt_show_hand",
+            }:
+                result_seen = True
+
+        if hasattr(self, "_card_result_seen"):
+            self._card_result_seen = result_seen
+        debug_rows: List[Dict[str, Any]] = []
+        seats_by_no = {int(seat.seat_no): seat for seat in result.seats}
+        known_nicks = dict(
+            (getattr(self, "_chat_state", {}) or {}).get("known_nicks_map") or {}
+        )
+        targeted_seats = set(seats_by_no) | {
+            int(seat_no) for seat_no in self._showdown_overlay_current
+        }
+        showdown_sweep_trigger = bool(result_seen or self._showdown_overlay_current)
+        if showdown_sweep_trigger and self.roi_template is not None:
+            # A split-pot/result overlay can fully replace one survivor's
+            # ordinary seat row while only the other survivor gets a parsed
+            # overlay observation.  Sweep every configured fixed card ROI at
+            # result time; the physical-card presence gate still has to pass
+            # before the asset matcher or publication can run.
+            for configured in list(getattr(self.roi_template, "seats", []) or []):
+                if not isinstance(configured, dict):
+                    continue
+                try:
+                    targeted_seats.add(int(configured.get("seat_no") or configured.get("seat")))
+                except (TypeError, ValueError):
+                    continue
+        for actor_key in explicit_show_players:
+            for seat_no, nickname in known_nicks.items():
+                if str(nickname or "").strip().casefold() == actor_key:
+                    targeted_seats.add(int(seat_no))
+        for seat_no in sorted(targeted_seats):
+            # A showdown overlay can occlude a seat so completely that the
+            # ordinary seat parser omits it.  The fixed manual card ROI and
+            # overlay trigger remain valid evidence and must still be read.
+            seat = seats_by_no.get(int(seat_no)) or SeatInfo(
+                seat_no=int(seat_no),
+                nick=str(known_nicks.get(int(seat_no)) or "").strip() or None,
+            )
             zones = self.roi_template.get_all_seat_zones(seat.seat_no) if self.roi_template else {}
             zone = zones.get("cards_shown")
-            crop = self._crop_roi(image, zone) if zone is not None else None
             current = self._showdown_overlay_current.get(int(seat.seat_no))
             reading = current.get("reading") if isinstance(current, dict) else None
             observation = current.get("observation") if isinstance(current, dict) else None
-            showing_target = bool(
+            player_key = str(
+                seat.nick
+                or (getattr(observation, "player", None) if observation is not None else "")
+                or ""
+            ).strip().casefold()
+            overlay_trigger = bool(
                 reading is not None
-                and (
-                    reading.state is ShowdownOverlayState.SHOWING
-                    or bool(reading.showing_marker)
-                )
+                and reading.state is not ShowdownOverlayState.NONE
+                and reading.state is not ShowdownOverlayState.UNKNOWN_SHOWDOWN_OVERLAY
             )
-            if showing_target and observation is not None:
+            explicit_show_trigger = bool(player_key and player_key in explicit_show_players)
+            trigger = (
+                "showdown_overlay"
+                if overlay_trigger
+                else "chat_voluntary_show"
+                if explicit_show_trigger
+                else "showdown_result_sweep"
+                if showdown_sweep_trigger
+                else None
+            )
+            folded_noise = bool(player_key and player_key in folded_players)
+            if trigger is None:
+                debug_rows.append({
+                    "seat_no": int(seat.seat_no),
+                    "scanned": False,
+                    "reason": "no_show_trigger",
+                })
+                continue
+            if observation is not None:
                 observation.cards_read_triggered = True
-            self.visual_card_state.observe_shown(seat.seat_no, crop)
+            crop = self._crop_roi(image, zone) if zone is not None else None
+            self.visual_card_state.observe_shown(
+                seat.seat_no,
+                crop,
+                frame_index=self._current_frame_index,
+            )
+            slots = self.visual_card_state.shown_slot_records(seat.seat_no)
             cached = self.visual_card_state.shown.get(seat.seat_no)
-            if cached:
+            candidate_slots = [
+                bool(row.get("authoritative") or row.get("recognized_candidate"))
+                for row in slots
+            ]
+            has_visual_candidate = (
+                len(candidate_slots) == 2 and all(candidate_slots)
+                if trigger == "showdown_result_sweep"
+                else any(candidate_slots)
+            )
+            if has_visual_candidate:
                 seat.cards_visible = True
-                seat.cards_parsed = [m.card for m in cached]
+                seat.cards_parsed = [str(row.get("card") or "??") for row in slots]
                 seat.cards_raw = " ".join(seat.cards_parsed)
-                if observation is not None:
+                if observation is not None and cached:
                     observation.cards_confirmed = True
                     observation.cards = list(seat.cards_parsed)
-        for seat in result.seats:
-            if seat.cards_visible and seat.cards_raw:
-                cached = self.visual_card_state.shown.get(seat.seat_no)
-                confidence = min((m.confidence for m in cached), default=CONF_LOW) if cached else CONF_LOW
-                current = self._showdown_overlay_current.get(int(seat.seat_no))
+                live_participants = participants - folded_players
+                is_showdown = bool(
+                    len(self._showdown_overlay_current) >= 2
+                    or len(live_participants) >= 2 and (result_seen or all_in_players)
+                )
+                source_type = "showdown" if is_showdown else "voluntary_show"
+                known_confidences = [
+                    float(row.get("confidence") or 0.0)
+                    for row in slots
+                    if row.get("authoritative")
+                ]
                 card_info = ShownCardInfo(
                     seat_no=seat.seat_no,
                     cards_raw=seat.cards_raw or "",
                     cards_parsed=list(seat.cards_parsed or []),
-                    source_type="showdown" if current is not None else "unknown",
-                    confidence=confidence,
+                    source_type=source_type,
+                    confidence=min(known_confidences, default=0.0),
                     player=seat.nick,
                     frame_index=self._current_frame_index,
                     hand_number=result.table_context.hand_number,
                     source=ASSET_SOURCE,
+                    card_slots=slots,
+                    trigger=str(trigger),
+                    trigger_frame_index=self._current_frame_index,
+                    authoritative=bool(cached),
                 )
                 result.shown_cards.append(card_info)
+            debug_rows.append({
+                "seat_no": int(seat.seat_no),
+                "scanned": True,
+                "trigger": trigger,
+                "folded_chat_candidate_deferred_to_epoch_validator": folded_noise,
+                "source_type": (
+                    result.shown_cards[-1].source_type
+                    if result.shown_cards and result.shown_cards[-1].seat_no == seat.seat_no
+                    else None
+                ),
+                "slots": slots,
+            })
 
-        result.parser_meta.visual_cards_debug["shown_cards"] = [row.model_dump() for row in result.shown_cards]
+        result.parser_meta.visual_cards_debug["shown_cards"] = {
+            "published": [row.model_dump() for row in result.shown_cards],
+            "seats": debug_rows,
+            "scanned_seat_count": sum(bool(row.get("scanned")) for row in debug_rows),
+            "participant_count": len(participants),
+            "folded_player_count": len(folded_players),
+        }
 
     def _parse_visual_board(self, image: np.ndarray, result: FrameResult) -> None:
         """Apply manual board ROIs and publish monotonic visual street evidence."""
@@ -7615,10 +7902,16 @@ class FrameParser:
             crops[street] = self._crop_roi(image, zone) if zone is not None else None
             if self.debug_writer and crops[street] is not None:
                 self.debug_writer.save_crop(crops[street], f"board_{street}")
-        self.visual_card_state.observe_board(crops["flop"], crops["turn"], crops["river"])
+        self.visual_card_state.observe_board(
+            crops["flop"],
+            crops["turn"],
+            crops["river"],
+            frame_index=self._current_frame_index,
+        )
         state = self.visual_card_state
         ctx = result.table_context
         ctx.street = state.street
+        ctx.physical_board_street = state.street
         ctx.flop_present = state.flop_present
         ctx.turn_present = state.turn_present
         ctx.river_present = state.river_present
@@ -7626,6 +7919,7 @@ class FrameParser:
         ctx.flop = [m.card for m in state.flop]
         ctx.turn = state.turn.card if state.turn else None
         ctx.river = state.river.card if state.river else None
+        ctx.board_slots = state.board_slot_records()
         observations = list(state.flop) + ([state.turn] if state.turn else []) + ([state.river] if state.river else [])
         present_scores = list(state.presence_scores.get("flop") or [])
         if state.turn_present:
@@ -7634,8 +7928,6 @@ class FrameParser:
             present_scores.extend(state.presence_scores.get("river") or [])
         ctx.board_confidence = min(present_scores, default=0.0) if state.street != "preflop" else 0.0
         ctx.board_source = PRESENCE_SOURCE if state.street != "preflop" else None
-        # Visual board is authoritative over OCR street hints for subsequent actions.
-        self.chat_parser.current_street = state.street
         result.parser_meta.visual_cards_debug["board"] = {
             "hand": ctx.hand_number,
             "street": ctx.street,
@@ -7649,10 +7941,64 @@ class FrameParser:
             "flop": ctx.flop,
             "turn": ctx.turn,
             "river": ctx.river,
+            "slots": dict(ctx.board_slots),
+            "current_observations": dict(state.last_board_observations),
             "confidence": ctx.board_confidence,
             "source": ctx.board_source,
             "transitions": dict(state.transition_count),
             "performance": dict(state.presence_stats),
+        }
+
+    def _parse_table_visual_events(
+        self,
+        image: np.ndarray,
+        result: FrameResult,
+    ) -> None:
+        """Publish calibrated non-betting overlays on an isolated data path."""
+
+        zones = self.roi_template.get_all_global_zones() if self.roi_template else {}
+        crops: Dict[str, Optional[np.ndarray]] = {}
+        rects: Dict[str, Optional[tuple[int, int, int, int]]] = {}
+        for roi_name in TABLE_VISUAL_EVENT_ROIS:
+            zone = zones.get(roi_name)
+            rects[roi_name] = self._resolve_roi_rect(image, zone) if zone is not None else None
+            crops[roi_name] = self._crop_roi(image, zone) if zone is not None else None
+            if self.debug_writer and crops[roi_name] is not None:
+                self.debug_writer.save_crop(crops[roi_name], roi_name)
+
+        def read_local(crop: np.ndarray) -> tuple[str, float]:
+            reading = self._ocr_read(
+                crop,
+                mode="text",
+                entity="table_visual_event",
+            )
+            return (
+                str(getattr(reading, "text", "") or ""),
+                float(getattr(reading, "confidence", 0.0) or 0.0),
+            )
+
+        timestamp = (
+            float(self._current_frame_index) / float(self.source_fps)
+            if self.source_fps is not None and self.source_fps > 0
+            else None
+        )
+        detection = self.table_visual_event_detector.observe(
+            crops,
+            frame_index=self._current_frame_index,
+            timestamp_sec=timestamp,
+            source_rects=rects,
+            ocr=read_local,
+        )
+        result.table_context.table_visual_events = list(detection.observations)
+        result.parser_meta.table_visual_event_debug = {
+            "source": "calibrated_non_betting_overlay_rois",
+            "separate_from_betting_sizing": True,
+            "configured_rois": {
+                name: list(rect) if rect is not None else None
+                for name, rect in rects.items()
+            },
+            "observations": [row.model_dump() for row in detection.observations],
+            "detector": dict(detection.debug),
         }
 
     def _save_debug_artifacts(self, image: np.ndarray, result: FrameResult) -> None:

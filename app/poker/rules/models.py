@@ -27,6 +27,16 @@ class HandRulesStatus(str, Enum):
     UNRESOLVED = "RULES_UNRESOLVED"
 
 
+class HandPhase(str, Enum):
+    INIT = "INIT"
+    PREFLOP = "PREFLOP"
+    FLOP = "FLOP"
+    TURN = "TURN"
+    RIVER = "RIVER"
+    SHOWDOWN = "SHOWDOWN"
+    HAND_END = "HAND_END"
+
+
 class RuleAction(str, Enum):
     ANTE = "ANTE"
     SMALL_BLIND = "SMALL_BLIND"
@@ -119,6 +129,8 @@ class PlayerRulesState:
     remaining_stack: int | None = None
     last_action_target: int | None = None
     reopen_threshold: int | None = None
+    sitting_out: bool = False
+    acted_since_last_full_raise: bool = False
 
     def public(self) -> dict[str, Any]:
         return {
@@ -130,6 +142,12 @@ class PlayerRulesState:
             "remaining_stack": self.remaining_stack,
             "last_action_target": self.last_action_target,
             "reopen_threshold": self.reopen_threshold,
+            "active": not self.folded,
+            "occupied": True,
+            "live": not self.folded,
+            "seat_state": "SITOUT" if self.sitting_out else "ACTIVE",
+            "sitting_out": self.sitting_out,
+            "acted_since_last_full_raise": self.acted_since_last_full_raise,
         }
 
 

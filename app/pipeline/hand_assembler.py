@@ -9,16 +9,33 @@ import re
 import time
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+from app.event_core import HandEpochAuthorityMode, HandEpochAuthorityStatus
 from app.poker import NlheMttRulesValidator
 from app.poker.preflop_legality import PreflopActionLegalityValidator
 from app.poker.expected_actor import apply_expected_actor_engine
-from app.poker.primary_betting import apply_primary_betting_reconstruction
+from app.poker.canonical_hand_start import publish_canonical_hand_start_state
+from app.poker.primary_betting import (
+    apply_primary_betting_reconstruction,
+    reconcile_primary_betting_after_canonical_inference,
+    reconcile_previous_hand_with_future_stack,
+)
+from app.poker.shadow_validation.math_engine import ContinuousChipAccountingEngine
+from app.poker.seat_timeline_evidence import (
+    SeatTimelineEvidence,
+    SeatTimelineMode,
+    reconcile_seat_timeline_candidates,
+)
+from app.poker.rules.stage7_integration import attach_parallel_rules_validation
 from app.inference import run_hand_inference_layer
-from app.pipeline.starting_stack_normalization import normalize_posted_ante_stacks
+from app.pipeline.starting_stack_normalization import (
+    normalize_posted_ante_stacks,
+    recover_missing_ante_contributions,
+)
 from app.poker.forced_blinds import (
     BlindObservation,
     contamination_matches,
     is_valid_blind_value,
+    pokerdom_mtt_blind_validation_config,
     resolve_forced_blinds,
 )
 
@@ -68,6 +85,7 @@ ANTE_BOUNDARY_LOOKAHEAD_SEC = 6.0
 ANTE_BOUNDARY_MIN_EVENTS_SINCE_OPEN = 2
 ANTE_OVERLAP_BOUNDARY_MIN_EVENTS_SINCE_OPEN = 9
 ANTE_REPAIR_WEAK_BOUNDARY_MIN_EVENTS_SINCE_OPEN = 14
+TRUSTED_TABLE_BLIND_POST_CONFIDENCE = 0.85
 NON_PLAYER_ACTOR_TOKEN_HINTS = (
     "став",
     "ставк",
@@ -120,6 +138,21 @@ def _safe_int(value: Any) -> Optional[int]:
         return int(value)
     except Exception:
         return None
+
+
+def _amount_is_explicit_in_text(amount: Any, text: Any) -> bool:
+    """Match an amount after removing only separators between digit groups."""
+
+    normalized_amount = _safe_int(amount)
+    if normalized_amount is None:
+        return False
+    normalized_text = re.sub(r"(?<=\d)[\s,._](?=\d)", "", str(text or ""))
+    return bool(
+        re.search(
+            rf"(?<!\d){re.escape(str(normalized_amount))}(?!\d)",
+            normalized_text,
+        )
+    )
 
 
 def _safe_float(value: Any) -> float:
@@ -287,6 +320,18 @@ def _gq_head_confusion_bonus(actor_key: str, candidate_key: str) -> float:
     return 0.08
 
 
+def _single_glyph_substitution(actor_key: str, candidate_key: str) -> bool:
+    """Return true only for one substitution in two sufficiently long keys."""
+
+    actor = str(actor_key or "").strip().lower()
+    candidate = str(candidate_key or "").strip().lower()
+    return bool(
+        len(actor) == len(candidate)
+        and len(actor) >= 5
+        and sum(left != right for left, right in zip(actor, candidate)) == 1
+    )
+
+
 class HandAssembler:
     """Assemble a sequence of canonical chat events into hand objects with inference."""
 
@@ -294,7 +339,89 @@ class HandAssembler:
         self.max_seats = max_seats
         self._rules_validator = NlheMttRulesValidator(max_seats=max_seats)
         self._preflop_legality_validator = PreflopActionLegalityValidator()
+        self._continuous_chip_math = ContinuousChipAccountingEngine()
         self._runtime_timing: Optional[Dict[str, Any]] = None
+
+    @staticmethod
+    def _resolved_identity_roster(preferred: Dict[str, Any]) -> Dict[int, str]:
+        """Return only identities proved independently of an inferred role."""
+
+        roster: Dict[int, str] = {}
+        for field in ("roster", "authoritative_roster"):
+            for raw_seat, raw_actor in dict(preferred.get(field) or {}).items():
+                seat = _safe_int(raw_seat)
+                actor = str(raw_actor or "").strip()
+                if seat is not None and actor:
+                    roster[int(seat)] = actor
+        for raw_seat, raw_identity in dict(
+            preferred.get("identity_by_seat") or {}
+        ).items():
+            seat = _safe_int(raw_seat)
+            identity = (
+                dict(raw_identity)
+                if isinstance(raw_identity, dict)
+                else {"actor": raw_identity, "status": "RESOLVED"}
+            )
+            actor = str(identity.get("actor") or "").strip()
+            if (
+                seat is not None
+                and actor
+                and str(identity.get("status") or "RESOLVED").upper() == "RESOLVED"
+            ):
+                roster[int(seat)] = actor
+        return roster
+
+    @staticmethod
+    def _resolved_identity_for_seat(
+        hand: Optional[Dict[str, Any]], seat: Optional[int]
+    ) -> Optional[Dict[str, Any]]:
+        if hand is None or seat is None:
+            return None
+        raw = dict(hand.get("_internal") or {}).get("identity_by_seat") or {}
+        identity = dict(raw.get(int(seat)) or raw.get(str(int(seat))) or {})
+        if (
+            str(identity.get("status") or "").upper() != "RESOLVED"
+            or not str(identity.get("actor") or "").strip()
+        ):
+            return None
+        return identity
+
+    @staticmethod
+    def _occupant_continuity_for_carry(
+        *,
+        seat: int,
+        previous_occupants: Dict[int, Any],
+        current_occupants: Dict[int, Any],
+        strict: bool,
+    ) -> tuple[bool, str]:
+        """Require the same proved occupant interval in authoritative mode."""
+
+        if not strict:
+            return True, "legacy_identity_contract_not_present"
+        previous = dict(
+            previous_occupants.get(int(seat))
+            or previous_occupants.get(str(int(seat)))
+            or {}
+        )
+        current = dict(
+            current_occupants.get(int(seat))
+            or current_occupants.get(str(int(seat)))
+            or {}
+        )
+        if (
+            str(previous.get("status") or "").upper() != "PROVEN"
+            or str(current.get("status") or "").upper() != "PROVEN"
+            or not str(previous.get("interval_id") or "")
+            or not str(current.get("interval_id") or "")
+        ):
+            return False, "occupant_continuity_unresolved"
+        if str(previous.get("source_identity") or "") != str(
+            current.get("source_identity") or ""
+        ):
+            return False, "source_identity_changed"
+        if str(previous.get("interval_id")) != str(current.get("interval_id")):
+            return False, "occupant_interval_changed"
+        return True, "same_proven_occupant_interval"
 
     def _runtime_timing_start(self) -> None:
         self._runtime_timing = {
@@ -337,8 +464,20 @@ class HandAssembler:
         timestamp: Optional[str] = None,
         table_anchor_stream: Optional[Dict[str, Any]] = None,
         epoch_production_values: Optional[Dict[str, Dict[str, Dict[int, Any]]]] = None,
+        hand_epoch_mode: HandEpochAuthorityMode | str = HandEpochAuthorityMode.OFF,
+        seat_timeline_candidates: Optional[Iterable[SeatTimelineEvidence | Dict[str, Any]]] = None,
+        seat_timeline_mode: SeatTimelineMode | str = SeatTimelineMode.OFF,
+        seat_timeline_source_fps: Optional[float] = None,
     ) -> Dict[str, Any]:
         self._runtime_timing_start()
+        parsed_epoch_mode = (
+            hand_epoch_mode
+            if isinstance(hand_epoch_mode, HandEpochAuthorityMode)
+            else HandEpochAuthorityMode(str(hand_epoch_mode).strip().upper())
+        )
+        # Carry belongs to one ordered source stream.  A reused assembler must
+        # never leak mathematical state from a previous assemble() call.
+        self._continuous_chip_math = ContinuousChipAccountingEngine()
         ordered_events = self._prepare_events(events)
         seat_map_clean = {int(k): str(v) for k, v in (seat_map or {}).items() if str(v or "").strip()}
         stacks_clean = {
@@ -348,6 +487,28 @@ class HandAssembler:
         }
         table_state = self._init_table_state(seat_map_clean)
         epoch_values = dict(epoch_production_values or {})
+        parsed_seat_timeline_mode = (
+            seat_timeline_mode
+            if isinstance(seat_timeline_mode, SeatTimelineMode)
+            else SeatTimelineMode.from_value(seat_timeline_mode)
+        )
+        scoped_seat_timeline: Dict[str, List[SeatTimelineEvidence]] = defaultdict(list)
+        if parsed_seat_timeline_mode is not SeatTimelineMode.OFF:
+            for raw_candidate in list(seat_timeline_candidates or []):
+                candidate = (
+                    deepcopy(raw_candidate)
+                    if isinstance(raw_candidate, SeatTimelineEvidence)
+                    else SeatTimelineEvidence.from_mapping(raw_candidate)
+                )
+                epoch_id = str(candidate.hand_epoch_id or "").strip()
+                if epoch_id:
+                    scoped_seat_timeline[epoch_id].append(candidate)
+        effective_seat_timeline_source_fps = (
+            float(seat_timeline_source_fps)
+            if seat_timeline_source_fps is not None
+            and float(seat_timeline_source_fps) > 0.0
+            else 1.0
+        )
         running_stacks = dict(stacks_clean)
         seen_hand_ids: set[str] = set()
         transition_state = self._init_transition_state()
@@ -372,8 +533,12 @@ class HandAssembler:
                 "canonical_hands_created_from_epoch_transition": 0,
                 "legacy_implicit_hands_created": 0,
                 "forced_bet_replays_inside_epoch": 0,
+                "boundary_unresolved_events": 0,
+                "legacy_fallback_attempted": 0,
+                "legacy_fallback_promoted_to_authority": 0,
             }
         )
+        stack_carry_counters: Counter[str] = Counter()
 
         for row_idx, raw_event in enumerate(ordered_events):
             et = _event_type(raw_event)
@@ -387,6 +552,26 @@ class HandAssembler:
             authoritative_epoch_id = str(
                 raw_event.get("authoritative_epoch_id") or ""
             ).strip()
+            if (
+                parsed_epoch_mode
+                is HandEpochAuthorityMode.AUTHORITATIVE_HANDEPOCH
+                and not authoritative_epoch_id
+            ):
+                authoritative_counters["boundary_unresolved_events"] += 1
+                if et in HAND_START_EVENT_TYPES or et in IMPLICIT_HAND_START_EVENT_TYPES:
+                    authoritative_counters["legacy_fallback_attempted"] += 1
+                self._append_orphan_event(
+                    orphan_events=orphan_events,
+                    raw_event={
+                        **dict(raw_event),
+                        "hand_epoch_authority_status": (
+                            HandEpochAuthorityStatus.BOUNDARY_UNRESOLVED.value
+                        ),
+                    },
+                    reason="boundary_unresolved_no_authoritative_epoch_membership",
+                    severity="authority_rejected",
+                )
+                continue
             if authoritative_epoch_id:
                 authoritative_counters["epoch_authoritative_events"] += 1
                 active_epoch_id = str(
@@ -425,16 +610,50 @@ class HandAssembler:
                     authoritative_open["event_type"] = "hand_start"
                     authoritative_open["hand_id"] = authoritative_epoch_id
                     preferred = dict(epoch_values.get(authoritative_epoch_id) or {})
-                    epoch_roster = {
-                        int(seat): str(player)
-                        for seat, player in dict(preferred.get("roster") or {}).items()
-                        if str(player or "").strip()
-                    }
-                    hand_seat_map = dict(seat_map_clean)
-                    hand_seat_map.update(epoch_roster)
+                    epoch_roster = self._resolved_identity_roster(preferred)
+                    # In authoritative mode the aggregate-wide seat map may
+                    # describe a different hand.  Only current-epoch identity
+                    # evidence may name this hand's physical occupants.
+                    hand_seat_map = (
+                        dict(epoch_roster) if epoch_roster else dict(seat_map_clean)
+                    )
+                    for raw_seat, raw_occupant in dict(
+                        preferred.get("occupant_by_seat") or {}
+                    ).items():
+                        occupant_seat = _safe_int(raw_seat)
+                        occupant = dict(raw_occupant or {})
+                        if (
+                            occupant_seat is not None
+                            and occupant_seat not in epoch_roster
+                            and str(
+                                occupant.get("continuity_from_previous") or ""
+                            ).upper()
+                            == "BROKEN"
+                            and str(occupant.get("break_reason") or "")
+                            not in {"", "empty_seat"}
+                        ):
+                            # The session-wide dominant nickname is not valid
+                            # evidence for a newly proved occupant interval.
+                            hand_seat_map.pop(int(occupant_seat), None)
                     for empty_seat in preferred.get("empty_seats") or []:
                         hand_seat_map.pop(int(empty_seat), None)
                     hand_table_state = self._init_table_state(hand_seat_map)
+                    hand_occupants = set(hand_seat_map.values())
+                    carried_sitout = {
+                        player
+                        for player in table_state.get("sitting_out", set())
+                        if player in hand_occupants
+                    }
+                    carried_left = {
+                        player
+                        for player in table_state.get("left_players", set())
+                        if player in hand_occupants
+                    }
+                    hand_table_state["sitting_out"].update(carried_sitout)
+                    hand_table_state["left_players"].update(carried_left)
+                    hand_table_state["active_players"].difference_update(
+                        carried_sitout | carried_left
+                    )
                     previous_seat_map = {
                         int(seat): str(player)
                         for seat, player in dict(
@@ -442,7 +661,20 @@ class HandAssembler:
                         ).items()
                         if str(player or "").strip()
                     }
+                    previous_occupants = dict(
+                        transition_state.get("previous_occupant_by_seat") or {}
+                    )
+                    current_occupants = dict(
+                        preferred.get("occupant_by_seat") or {}
+                    )
+                    strict_occupant_carry = bool(
+                        parsed_epoch_mode
+                        is HandEpochAuthorityMode.AUTHORITATIVE_HANDEPOCH
+                        or preferred.get("occupant_continuity_contract")
+                        or transition_state.get("occupant_continuity_contract")
+                    )
                     carry_by_seat: Dict[int, Dict[str, Any]] = {}
+                    carry_blocked_by_seat: Dict[int, Dict[str, Any]] = {}
                     if not hands:
                         hand_starting_stacks = {
                             player: stack
@@ -454,8 +686,19 @@ class HandAssembler:
                         # nickname in a different seat is not continuity proof.
                         hand_starting_stacks = {}
                         for seat, player in hand_seat_map.items():
+                            previous_player = previous_seat_map.get(int(seat))
+                            occupant_allowed, occupant_reason = (
+                                self._occupant_continuity_for_carry(
+                                    seat=int(seat),
+                                    previous_occupants=previous_occupants,
+                                    current_occupants=current_occupants,
+                                    strict=strict_occupant_carry,
+                                )
+                            )
+                            same_named_seat = previous_player == str(player)
                             if (
-                                previous_seat_map.get(int(seat)) == str(player)
+                                same_named_seat
+                                and occupant_allowed
                                 and str(player) in running_stacks
                             ):
                                 value = int(running_stacks[str(player)])
@@ -472,10 +715,48 @@ class HandAssembler:
                                         "last_hand_id"
                                     ),
                                     "observation_semantics": "trusted_same_seat_player_carry",
+                                    "occupant_interval_id": dict(
+                                        current_occupants.get(int(seat))
+                                        or current_occupants.get(str(int(seat)))
+                                        or {}
+                                    ).get("interval_id"),
                                     "carry_from_previous_hand": True,
                                     "forced_bets_already_reflected": False,
                                     "confidence": "carried",
                                 }
+                                stack_carry_counters["applied"] += 1
+                            elif previous_player and previous_player in running_stacks:
+                                reason = (
+                                    "occupant_interval_changed"
+                                    if not same_named_seat
+                                    else occupant_reason
+                                )
+                                carry_blocked_by_seat[int(seat)] = {
+                                    "seat_id": int(seat),
+                                    "previous_nickname": previous_player,
+                                    "current_nickname": str(player),
+                                    "reason": reason,
+                                    "previous_interval_id": dict(
+                                        previous_occupants.get(int(seat))
+                                        or previous_occupants.get(str(int(seat)))
+                                        or {}
+                                    ).get("interval_id"),
+                                    "current_interval_id": dict(
+                                        current_occupants.get(int(seat))
+                                        or current_occupants.get(str(int(seat)))
+                                        or {}
+                                    ).get("interval_id"),
+                                }
+                                if reason == "source_identity_changed":
+                                    stack_carry_counters["blocked_source_change"] += 1
+                                elif reason == "occupant_continuity_unresolved":
+                                    stack_carry_counters[
+                                        "blocked_unresolved_identity"
+                                    ] += 1
+                                else:
+                                    stack_carry_counters[
+                                        "blocked_occupant_change"
+                                    ] += 1
                     for seat, value in dict(preferred.get("initial_stacks") or {}).items():
                         player = hand_seat_map.get(int(seat))
                         if player and _safe_int(value) is not None:
@@ -559,6 +840,51 @@ class HandAssembler:
                         table_anchor_stream=table_anchor_stream,
                     )
                     current_hand["authoritative_epoch_id"] = authoritative_epoch_id
+                    if parsed_seat_timeline_mode is not SeatTimelineMode.OFF:
+                        current_hand["seat_timeline_mode"] = (
+                            parsed_seat_timeline_mode.value
+                        )
+                        current_hand["seat_timeline_source_fps"] = (
+                            effective_seat_timeline_source_fps
+                        )
+                        current_hand["seat_timeline_candidates"] = [
+                            candidate.public()
+                            for candidate in sorted(
+                                scoped_seat_timeline.get(authoritative_epoch_id, []),
+                                key=lambda candidate: (
+                                    int(candidate.representative_frame),
+                                    int(candidate.seat),
+                                    str(candidate.occurrence_id),
+                                ),
+                            )
+                        ]
+                    preferred_identities = deepcopy(
+                        preferred.get("identity_by_seat") or {}
+                    )
+                    if preferred_identities:
+                        current_hand["identity_by_seat"] = preferred_identities
+                    current_hand["identity_continuity_audit"] = {
+                        "source_identity": preferred.get("source_identity"),
+                        "occupied_seats": list(preferred.get("occupied_seats") or []),
+                    }
+                    current_hand["source_identity"] = preferred.get("source_identity")
+                    current_hand["occupant_by_seat"] = deepcopy(current_occupants)
+                    current_hand["occupant_continuity_contract"] = preferred.get(
+                        "occupant_continuity_contract"
+                    )
+                    current_hand["occupant_stack_carry_audit"] = {
+                        "applied_by_seat": deepcopy(carry_by_seat),
+                        "blocked_by_seat": deepcopy(carry_blocked_by_seat),
+                    }
+                    if preferred_identities:
+                        current_hand["_internal"]["identity_by_seat"] = deepcopy(
+                            preferred_identities
+                        )
+                    current_hand["_internal"]["occupied_seats"] = {
+                        int(seat)
+                        for seat in preferred.get("occupied_seats") or []
+                        if _safe_int(seat) is not None
+                    }
                     current_hand["authoritative_epoch_partial"] = bool(
                         raw_event.get("authoritative_epoch_partial")
                     )
@@ -595,6 +921,49 @@ class HandAssembler:
                     )
                     current_hand["hand_start_stack_baseline"] = stack_baseline
                     current_hand["starting_stack_normalization"] = ante_normalization
+                    stage6_projection = current_hand.get(
+                        "stage6_previous_hand_carry_projection"
+                    )
+                    if isinstance(stage6_projection, dict):
+                        fresh_players = sorted(
+                            {
+                                str(hand_seat_map[seat])
+                                for seat, baseline_row in baseline_seats.items()
+                                if seat in hand_seat_map
+                                and not bool(
+                                    baseline_row.get("carry_from_previous_hand")
+                                )
+                                and str(
+                                    baseline_row.get("baseline_source") or ""
+                                )
+                                == "current_epoch_hand_start_snapshot"
+                                and str(
+                                    baseline_row.get("confidence") or ""
+                                ).upper()
+                                in {"HIGH", "TRUSTED"}
+                                and _safe_int(
+                                    baseline_row.get("baseline_value")
+                                    if baseline_row.get("baseline_value") is not None
+                                    else baseline_row.get("observed_visual_stack")
+                                )
+                                is not None
+                            }
+                            | {
+                                str(normalized.get("nickname") or "")
+                                for normalized in dict(
+                                    ante_normalization.get("seats") or {}
+                                ).values()
+                                if bool(normalized.get("trusted"))
+                                and _safe_int(normalized.get("math_seed")) is not None
+                                and str(normalized.get("nickname") or "")
+                            }
+                        )
+                        stage6_projection["fresh_current_hand_players"] = fresh_players
+                        stage6_projection["blocked_players"] = sorted(
+                            actor
+                            for actor in stage6_projection.get("blocked_players") or []
+                            if actor not in set(fresh_players)
+                        )
                     if preferred.get("initialization"):
                         current_hand["first_hand_initialization"] = dict(
                             preferred.get("initialization") or {}
@@ -849,6 +1218,9 @@ class HandAssembler:
             )
             hands_closed_count += 1
 
+        stage6_future_hand_report = self._reconcile_future_hand_stacks(hands)
+        for hand in hands:
+            hand.pop("_stage6_replay_context", None)
         self._apply_range_edge_hand_filter(hands=hands, ordered_events=ordered_events)
 
         report = self._build_report(
@@ -862,7 +1234,27 @@ class HandAssembler:
             authoritative_trace=authoritative_trace,
             authoritative_epoch_hands=authoritative_epoch_hands,
         )
+        report["epoch_authoritative_assembly"]["mode"] = parsed_epoch_mode.value
+        report["epoch_authoritative_assembly"]["authority_provenance"] = (
+            HandEpochAuthorityStatus.AUTHORITATIVE_HANDEPOCH.value
+            if parsed_epoch_mode
+            is HandEpochAuthorityMode.AUTHORITATIVE_HANDEPOCH
+            else HandEpochAuthorityStatus.LEGACY_DIAGNOSTIC.value
+        )
+        report["occupant_stack_carry"] = {
+            "applied": int(stack_carry_counters.get("applied", 0)),
+            "blocked_occupant_change": int(
+                stack_carry_counters.get("blocked_occupant_change", 0)
+            ),
+            "blocked_source_change": int(
+                stack_carry_counters.get("blocked_source_change", 0)
+            ),
+            "blocked_unresolved_identity": int(
+                stack_carry_counters.get("blocked_unresolved_identity", 0)
+            ),
+        }
         report["runtime_timing"] = self._runtime_timing_finalize()
+        report["stage6_future_hand_reconciliation"] = stage6_future_hand_report
         self._runtime_timing = None
 
         return {
@@ -871,6 +1263,77 @@ class HandAssembler:
             "orphan_events": orphan_events[:100],
             "dropped_events": dropped_events[:100],
             "authoritative_trace": authoritative_trace,
+        }
+
+    def _reconcile_future_hand_stacks(
+        self,
+        hands: List[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """Use fresh next-hand stacks as inverse constraints, never as guesses."""
+
+        rows: List[Dict[str, Any]] = []
+        for previous, following in zip(hands, hands[1:]):
+            context = dict(previous.get("_stage6_replay_context") or {})
+            anchors = context.get("anchors")
+            if not isinstance(anchors, (dict, list, tuple)):
+                rows.append(
+                    {
+                        "previous_hand": previous.get("hand_id"),
+                        "next_hand": following.get("hand_id"),
+                        "status": "SKIPPED_NO_CACHED_REPLAY_CONTEXT",
+                        "accepted": False,
+                    }
+                )
+                continue
+            try:
+                audit = reconcile_previous_hand_with_future_stack(
+                    previous,
+                    following,
+                    anchors=anchors,
+                    start_merge_pos=_safe_int(context.get("start_merge_pos")),
+                    end_merge_pos_exclusive=_safe_int(
+                        context.get("end_merge_pos_exclusive")
+                    ),
+                )
+                if bool(audit.get("accepted")):
+                    unresolved_players = sorted(
+                        {
+                            str(slot.get("actor") or "")
+                            for slot in (
+                                (previous.get("primary_betting_report") or {}).get(
+                                    "mandatory_missing_action_slots", []
+                                )
+                            )
+                            if isinstance(slot, dict)
+                            and bool(slot.get("blocker"))
+                            and str(slot.get("actor") or "")
+                        }
+                    )
+                    previous["continuous_chip_math_report"] = (
+                        ContinuousChipAccountingEngine().analyze_hand(
+                            previous,
+                            uncertain_players=unresolved_players,
+                        )
+                    )
+                rows.append(dict(audit))
+            except Exception as exc:
+                rows.append(
+                    {
+                        "previous_hand": previous.get("hand_id"),
+                        "next_hand": following.get("hand_id"),
+                        "status": "STAGE6_FUTURE_HAND_RECONCILIATION_FAILED",
+                        "accepted": False,
+                        "error": exc.__class__.__name__,
+                    }
+                )
+        return {
+            "pair_count": len(rows),
+            "accepted_count": sum(bool(row.get("accepted")) for row in rows),
+            "rows": rows,
+            "video_opened": False,
+            "decoded_frames": 0,
+            "ocr_calls": 0,
+            "api_calls": 0,
         }
 
     @staticmethod
@@ -927,7 +1390,12 @@ class HandAssembler:
             "pending_actions_from_previous_hand": [],
             "previous_known_players": [],
             "previous_seat_map": {},
+            "previous_occupant_by_seat": {},
+            "occupant_continuity_contract": None,
+            "previous_small_blind_seat": None,
+            "previous_big_blind_seat": None,
             "had_showdown_or_result": False,
+            "stage6_carry_projection": {},
         }
 
     def _seal_current_hand(
@@ -972,11 +1440,88 @@ class HandAssembler:
         current = dict((hand.get("stack_state") or {}).get("current_stacks") or {})
         if not current:
             return out
+        math_players = {
+            str(row.get("actor") or ""): dict(row)
+            for row in (
+                (hand.get("continuous_chip_math_report") or {})
+                .get("carry_forward", {})
+                .get("players", [])
+            )
+            if isinstance(row, dict) and str(row.get("actor") or "")
+        }
+        blocker_actors = {
+            str(slot.get("actor") or "")
+            for slot in (
+                (hand.get("primary_betting_report") or {})
+                .get("mandatory_missing_action_slots", [])
+            )
+            if isinstance(slot, dict)
+            and bool(slot.get("blocker"))
+            and str(slot.get("actor") or "")
+        }
+        decisions: List[Dict[str, Any]] = []
+        historical_calculated_stacks: Dict[str, int] = {}
+        stage6_selected_stacks: Dict[str, int] = {}
+        stage6_effective_reconstruction_stacks: Dict[str, Optional[int]] = {}
+        rebuild_required_players: List[str] = []
         for player, value in current.items():
             iv = _safe_int(value)
             if not str(player or "").strip() or iv is None or iv < 0:
                 continue
+            math_row = math_players.get(str(player))
+            trusted = bool(
+                str(player) not in blocker_actors
+                and math_row is not None
+                and bool(math_row.get("trusted"))
+            )
+            # ``out`` is the locked Stage 5 carry that was already consumed by
+            # canonical hand-start construction.  Stage 6 must not rewrite
+            # that historical input.  Its stricter math gate is published as
+            # a separate projection below and is the only carry eligible for
+            # new Stage 6 reasoning.
             out[str(player)] = int(iv)
+            historical_calculated_stacks[str(player)] = int(iv)
+            if trusted:
+                stage6_selected_stacks[str(player)] = int(iv)
+                stage6_effective_reconstruction_stacks[str(player)] = int(iv)
+                decision = "MATHEMATICALLY_PROVEN_PLAYER_CARRY"
+                reason = None
+            else:
+                stage6_effective_reconstruction_stacks[str(player)] = None
+                rebuild_required_players.append(str(player))
+                decision = "MATH_UNCLOSED_PREVIOUS_HAND_CARRY_BLOCKED"
+                reason = (
+                    "unresolved_primary_action"
+                    if str(player) in blocker_actors
+                    else str((math_row or {}).get("block_reason") or "math_not_closed")
+                )
+            decisions.append(
+                {
+                    "actor": str(player),
+                    "calculated_ending_stack": int(iv),
+                    "decision": decision,
+                    "reason": reason,
+                    "trusted": trusted,
+                }
+            )
+        hand["cross_hand_stack_carry"] = {
+            "policy": (
+                "fresh_current_hand_stack_then_player_scoped_math_closed_carry_"
+                "else_unknown"
+            ),
+            "decisions": decisions,
+            "unresolved_players": sorted(blocker_actors),
+            "running_stacks_role": "stage5_historical_canonical_input_only",
+            "stage5_locked_carry_preserved": True,
+            "historical_calculated_stacks": dict(
+                sorted(historical_calculated_stacks.items())
+            ),
+            "stage6_selected_stacks": dict(sorted(stage6_selected_stacks.items())),
+            "stage6_effective_reconstruction_stacks": dict(
+                sorted(stage6_effective_reconstruction_stacks.items())
+            ),
+            "rebuild_required_players": sorted(set(rebuild_required_players)),
+        }
         return out
 
     @staticmethod
@@ -1047,6 +1592,40 @@ class HandAssembler:
         lifecycle = dict(hand.get("lifecycle") or {})
         rules_final = dict((hand.get("rules_validation") or {}).get("final_state") or {})
         pending_actions = [str(v) for v in list(rules_final.get("players_pending_action") or []) if str(v).strip()]
+        canonical_start = dict(hand.get("canonical_hand_start_state") or {})
+        latest_occupancy_state: Dict[str, str] = {}
+        for row in list(hand.get("seat_state_changes") or []):
+            if not isinstance(row, dict):
+                continue
+            actor = str(row.get("actor") or row.get("actor_raw") or "").strip()
+            event_type = str(row.get("event_type") or "").strip().lower()
+            if not actor:
+                continue
+            if event_type == "player_left":
+                latest_occupancy_state[actor] = "LEFT"
+            elif event_type == "player_sit_out":
+                latest_occupancy_state[actor] = "SITOUT"
+            elif event_type in {"player_joined", "player_back_in"}:
+                latest_occupancy_state[actor] = "ACTIVE"
+
+        def blind_seat(event_type: str, canonical_key: str) -> Optional[int]:
+            canonical_seat = _safe_int(
+                (canonical_start.get(canonical_key) or {}).get("seat")
+            )
+            if canonical_seat is not None:
+                return int(canonical_seat)
+            return next(
+                (
+                    int(seat)
+                    for row in list(hand.get("forced_bets") or [])
+                    if isinstance(row, dict)
+                    and str(row.get("event_type") or "").strip().lower()
+                    == event_type
+                    and (seat := _safe_int(row.get("actor_seat"))) is not None
+                ),
+                None,
+            )
+
         return {
             "last_hand_id": str(hand.get("hand_id") or "") or None,
             "last_close_reason": str(lifecycle.get("closed_by") or "") or None,
@@ -1054,13 +1633,38 @@ class HandAssembler:
             "last_end_timestamp": str(lifecycle.get("end_timestamp") or lifecycle.get("close_timestamp") or "") or None,
             "pending_actions_from_previous_hand": pending_actions,
             "previous_known_players": [str(v) for v in list(hand.get("active_players_at_hand_start") or []) if str(v).strip()],
+            "previous_left_players": sorted(
+                actor
+                for actor, state in latest_occupancy_state.items()
+                if state == "LEFT"
+            ),
+            "previous_sitting_out_players": sorted(
+                actor
+                for actor, state in latest_occupancy_state.items()
+                if state == "SITOUT"
+            ),
             "previous_seat_map": {
                 int(seat): str(player)
                 for seat, player in dict(hand.get("seat_map") or {}).items()
                 if str(player or "").strip()
             },
+            "previous_occupant_by_seat": deepcopy(
+                hand.get("occupant_by_seat") or {}
+            ),
+            "occupant_continuity_contract": hand.get(
+                "occupant_continuity_contract"
+            ),
+            "previous_small_blind_seat": blind_seat(
+                "posts_small_blind", "small_blind"
+            ),
+            "previous_big_blind_seat": blind_seat(
+                "posts_big_blind", "big_blind"
+            ),
             "had_showdown_or_result": bool(
                 hand.get("winner_events") or hand.get("showdown_events") or hand.get("uncalled_bet_returned_events")
+            ),
+            "stage6_carry_projection": deepcopy(
+                hand.get("cross_hand_stack_carry") or {}
             ),
         }
 
@@ -1674,7 +2278,12 @@ class HandAssembler:
     def _init_table_state(self, seat_map: Dict[int, str]) -> Dict[str, Any]:
         known_players = {str(player).strip() for player in seat_map.values() if str(player).strip()}
         active_players = set(known_players)
-        return {"known_players": known_players, "active_players": active_players, "sitting_out": set()}
+        return {
+            "known_players": known_players,
+            "active_players": active_players,
+            "sitting_out": set(),
+            "left_players": set(),
+        }
 
     def _open_hand(
         self,
@@ -1726,7 +2335,22 @@ class HandAssembler:
             "blinds": {"small_blind": None, "big_blind": None},
             "ante": None,
             "seat_map": seat_map_local,
+            "identity_by_seat": {
+                int(seat): {
+                    "seat": int(seat),
+                    "actor": str(actor),
+                    "status": "RESOLVED",
+                    "confidence": 1.0,
+                    "provenance": "CURRENT_HAND_AGGREGATE_ROSTER",
+                }
+                for seat, actor in seat_map_local.items()
+            },
             "active_players_at_hand_start": list(active_players),
+            "sitting_out_players_at_hand_start": sorted(
+                str(player)
+                for player in table_state.get("sitting_out", set())
+                if str(player or "").strip() in player_to_seat
+            ),
             "starting_stacks": dict(starting_stacks),
             "forced_bets": [],
             "misplaced_forced_bet_tails": [],
@@ -1780,14 +2404,34 @@ class HandAssembler:
                 "table_state_at_open": {
                     "known_players": sorted(table_state.get("known_players", set())),
                     "active_players": sorted(table_state.get("active_players", set())),
+                    "sitting_out": sorted(table_state.get("sitting_out", set())),
+                    "left_players": sorted(table_state.get("left_players", set())),
                 },
                 "seat_map": seat_map_local,
+                "identity_by_seat": {
+                    int(seat): {
+                        "seat": int(seat),
+                        "actor": str(actor),
+                        "status": "RESOLVED",
+                        "confidence": 1.0,
+                        "provenance": "CURRENT_HAND_AGGREGATE_ROSTER",
+                    }
+                    for seat, actor in seat_map_local.items()
+                },
                 "player_to_seat": player_to_seat,
                 "known_players": set(table_state.get("known_players", set())) | set(player_to_seat.keys()),
                 "known_players_by_key": {
                     _normalize_nick_key(name): name for name in (set(table_state.get("known_players", set())) | set(player_to_seat.keys()))
                 },
                 "active_players": set(active_players),
+                "sitting_out_players": set(
+                    player
+                    for player in table_state.get("sitting_out", set())
+                    if player in player_to_seat
+                ),
+                "left_players_at_open": set(
+                    table_state.get("left_players", set())
+                ),
                 "folded_players": set(),
                 "all_in_players": set(),
                 "preflop_confirmed_events": [],
@@ -1834,6 +2478,48 @@ class HandAssembler:
                 "anchor_window_end_merge_pos_exclusive": None,
             },
         }
+
+        carry_projection = deepcopy(
+            dict(transition_context or {}).get("stage6_carry_projection") or {}
+        )
+        previous_seats = {
+            int(seat): str(actor)
+            for seat, actor in dict(
+                dict(transition_context or {}).get("previous_seat_map") or {}
+            ).items()
+            if _safe_int(seat) is not None and str(actor or "").strip()
+        }
+        rebuild_required = {
+            str(actor)
+            for actor in carry_projection.get("rebuild_required_players") or []
+            if str(actor or "").strip()
+        }
+        continuity_blocked = sorted(
+            actor
+            for seat, actor in seat_map_local.items()
+            if actor in rebuild_required and previous_seats.get(int(seat)) == actor
+        )
+        if carry_projection:
+            hand["stage6_previous_hand_carry_projection"] = {
+                "source_hand_id": dict(transition_context or {}).get("last_hand_id"),
+                "policy": carry_projection.get("policy"),
+                "stage5_locked_canonical_input_preserved": True,
+                "stage6_selected_stacks": deepcopy(
+                    carry_projection.get("stage6_selected_stacks") or {}
+                ),
+                "historical_calculated_stacks": deepcopy(
+                    carry_projection.get("historical_calculated_stacks") or {}
+                ),
+                "stage6_effective_reconstruction_stacks": deepcopy(
+                    carry_projection.get(
+                        "stage6_effective_reconstruction_stacks"
+                    )
+                    or {}
+                ),
+                "blocked_players": continuity_blocked,
+                "fresh_current_hand_players": [],
+                "canonical_start_rewritten": False,
+            }
 
         hand_open_event = self._build_event_payload(
             raw_event=open_event,
@@ -2018,9 +2704,228 @@ class HandAssembler:
             note["event_type"] = str(event.get("event_type") or "")
         internal["lifecycle_notes"].append(note)
 
+    def _is_pokerdom_mtt_hand(self, hand: Dict[str, Any]) -> bool:
+        room = str((hand.get("source") or {}).get("room") or "")
+        return re.sub(r"[^a-z0-9]+", "", room.lower()) == "pokerdom"
+
+    def _blind_level_is_confirmed(self, hand: Dict[str, Any]) -> bool:
+        blinds = dict(hand.get("blinds") or {})
+        small_blind = _safe_int(blinds.get("small_blind"))
+        big_blind = _safe_int(blinds.get("big_blind"))
+        resolution = dict(hand.get("blind_resolution") or {})
+        if (
+            small_blind is None
+            or big_blind is None
+            or small_blind <= 0
+            or big_blind <= 0
+            or _safe_int(resolution.get("small_blind")) != small_blind
+            or _safe_int(resolution.get("big_blind")) != big_blind
+        ):
+            return False
+        for key in ("small_blind_evidence", "big_blind_evidence"):
+            evidence = dict(resolution.get(key) or {})
+            state = str(evidence.get("state") or "").strip().lower()
+            if not bool(evidence.get("trusted")) or state not in {
+                "observed",
+                "structurally_inferred",
+            }:
+                return False
+            if state == "structurally_inferred" and not (
+                evidence.get("confirmed_ratio_source")
+                or resolution.get("confirmed_ratio_source")
+            ):
+                return False
+        return True
+
+    @staticmethod
+    def _next_active_seat_after(
+        anchor_seat: int, active_seats: Iterable[int]
+    ) -> Optional[int]:
+        cycle = sorted({int(seat) for seat in active_seats})
+        if not cycle:
+            return None
+        later = [seat for seat in cycle if seat > int(anchor_seat)]
+        return int(later[0] if later else cycle[0])
+
+    def _refresh_dead_small_blind_evidence(
+        self, hand: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        forced = [
+            row
+            for row in list(hand.get("forced_bets") or [])
+            if isinstance(row, dict)
+        ]
+        sb_event = next(
+            (
+                row
+                for row in forced
+                if str(row.get("event_type") or "").strip().lower()
+                == "posts_small_blind"
+            ),
+            None,
+        )
+        bb_event = next(
+            (
+                row
+                for row in forced
+                if str(row.get("event_type") or "").strip().lower()
+                == "posts_big_blind"
+                and _safe_int(row.get("actor_seat")) is not None
+            ),
+            None,
+        )
+        if sb_event is not None or bb_event is None:
+            hand.pop("dead_small_blind_evidence", None)
+            return {"status": "NOT_APPLICABLE"}
+
+        evidence: Dict[str, Any] = {
+            "status": "UNRESOLVED",
+            "reason": "small_blind_post_absence_not_structurally_explained",
+            "actual_big_blind_seat": _safe_int(bb_event.get("actor_seat")),
+            "actual_big_blind_actor": str(bb_event.get("actor") or "") or None,
+            "actual_big_blind_amount": _safe_int(bb_event.get("amount")),
+            "small_blind_posted": False,
+        }
+        hand["dead_small_blind_evidence"] = evidence
+        if not self._is_pokerdom_mtt_hand(hand):
+            evidence["reason"] = "room_profile_does_not_confirm_dead_sb_semantics"
+            return evidence
+        if not self._blind_level_is_confirmed(hand):
+            evidence["reason"] = "blind_level_not_confirmed"
+            return evidence
+
+        internal = hand.get("_internal") or {}
+        transition = dict(internal.get("transition_context_at_open") or {})
+        previous_bb_seat = _safe_int(transition.get("previous_big_blind_seat"))
+        previous_seat_map = {
+            int(seat): str(actor)
+            for seat, actor in dict(transition.get("previous_seat_map") or {}).items()
+            if _safe_int(seat) is not None and str(actor or "").strip()
+        }
+        if previous_bb_seat is None or previous_bb_seat not in previous_seat_map:
+            evidence["reason"] = "previous_big_blind_position_unavailable"
+            return evidence
+
+        seat_map = {
+            int(seat): str(actor)
+            for seat, actor in dict(internal.get("seat_map") or hand.get("seat_map") or {}).items()
+            if _safe_int(seat) is not None and str(actor or "").strip()
+        }
+        active_players = {
+            str(actor)
+            for actor in (
+                internal.get("active_players")
+                or hand.get("active_players_at_hand_start")
+                or []
+            )
+            if str(actor or "").strip()
+        }
+        sitting_out = {
+            str(actor)
+            for actor in internal.get("sitting_out_players") or []
+            if str(actor or "").strip()
+        }
+        sitting_out.update(
+            seat_map[int(seat)]
+            for seat, row in dict(
+                (hand.get("starting_stack_normalization") or {}).get("seats")
+                or {}
+            ).items()
+            if _safe_int(seat) is not None
+            and int(seat) in seat_map
+            and isinstance(row, dict)
+            and str(row.get("seat_state") or "").upper() == "SITOUT"
+        )
+        explicitly_left = {
+            str(actor)
+            for actor in internal.get("left_players_at_open") or []
+            if str(actor or "").strip()
+        }
+        occupied_players = (active_players | sitting_out) - explicitly_left
+        occupied_seats = sorted(
+            seat for seat, actor in seat_map.items() if actor in occupied_players
+        )
+        actual_bb_seat = int(_safe_int(bb_event.get("actor_seat")) or 0)
+        expected_bb_seat = self._next_active_seat_after(
+            previous_bb_seat, occupied_seats
+        )
+        if expected_bb_seat is None or int(expected_bb_seat) != actual_bb_seat:
+            evidence.update(
+                {
+                    "reason": "actual_big_blind_not_next_live_seat_after_dead_sb",
+                    "expected_big_blind_seat": expected_bb_seat,
+                }
+            )
+            return evidence
+
+        # The previous BB position is the nominal SB position.  Establishing
+        # that position does not establish either a post or a dead blind.
+        internal["sb_seat"] = int(previous_bb_seat)
+        previous_occupant = previous_seat_map.get(int(previous_bb_seat))
+        current_occupant = seat_map.get(int(previous_bb_seat))
+        vacancy_proof: str | None = None
+        if current_occupant is None:
+            vacancy_proof = "nominal_small_blind_seat_empty_in_current_roster"
+        elif (
+            previous_occupant
+            and previous_occupant in explicitly_left
+            and current_occupant == previous_occupant
+        ):
+            # Static caller seat maps may retain the historical nickname.  The
+            # explicit PLAYER_LEFT event is the physical occupancy authority.
+            vacancy_proof = "previous_big_blind_occupant_explicitly_left"
+        else:
+            evidence.update(
+                {
+                    "nominal_small_blind_seat": int(previous_bb_seat),
+                    "previous_big_blind_occupant": previous_occupant,
+                    "current_nominal_small_blind_occupant": current_occupant,
+                    "occupant_sitting_out": bool(
+                        current_occupant and current_occupant in sitting_out
+                    ),
+                    "reason": (
+                        "nominal_small_blind_seat_occupied_by_sitout"
+                        if current_occupant and current_occupant in sitting_out
+                        else "nominal_small_blind_seat_still_occupied"
+                    ),
+                }
+            )
+            return evidence
+
+        resolution = dict(hand.get("blind_resolution") or {})
+        evidence.update(
+            {
+                "status": "SUPPORTED",
+                "reason": vacancy_proof,
+                "nominal_small_blind_seat": int(previous_bb_seat),
+                "previous_big_blind_occupant": previous_occupant,
+                "current_nominal_small_blind_occupant": current_occupant,
+                "vacancy_proof": vacancy_proof,
+                "expected_big_blind_seat": int(expected_bb_seat),
+                "small_blind_level_amount": _safe_int(
+                    (hand.get("blinds") or {}).get("small_blind")
+                ),
+                "big_blind_level_amount": _safe_int(
+                    (hand.get("blinds") or {}).get("big_blind")
+                ),
+                "confirmed_ratio_source": resolution.get(
+                    "confirmed_ratio_source"
+                ),
+            }
+        )
+        return evidence
+
     def _forced_phase_has_confirmed_blinds(self, hand: Dict[str, Any]) -> bool:
         internal = hand["_internal"]
-        return bool(internal.get("forced_phase_sb_seen")) and bool(internal.get("forced_phase_bb_seen"))
+        if bool(internal.get("forced_phase_sb_seen")) and bool(
+            internal.get("forced_phase_bb_seen")
+        ):
+            return True
+        if not bool(internal.get("forced_phase_bb_seen")):
+            return False
+        self._resolve_blind_source_of_truth(hand)
+        evidence = self._refresh_dead_small_blind_evidence(hand)
+        return str(evidence.get("status") or "").upper() == "SUPPORTED"
 
     def _record_misplaced_forced_bet_tail(
         self,
@@ -2486,7 +3391,7 @@ class HandAssembler:
             self._maybe_lock_forced_phase(
                 hand,
                 trigger_event=event,
-                trigger_reason="sb_bb_confirmed_and_hole_cards_dealt",
+                trigger_reason="forced_blind_open_confirmed_and_hole_cards_dealt",
                 open_preflop=True,
             )
             hand["_internal"]["all_events"].append(event)
@@ -2549,7 +3454,9 @@ class HandAssembler:
                 self._maybe_lock_forced_phase(
                     hand,
                     trigger_event=event,
-                    trigger_reason="sb_bb_confirmed_and_valid_preflop_action",
+                    trigger_reason=(
+                        "forced_blind_open_confirmed_and_valid_preflop_action"
+                    ),
                     open_preflop=True,
                 )
             elif street == "flop":
@@ -2659,6 +3566,10 @@ class HandAssembler:
             actor_seat = int(observed_actor_seat)
             actor_name = str(seat_map[int(observed_actor_seat)])
             actor_resolved = True
+        elif observed_actor_seat is not None:
+            # Physical event location survives nickname failure.  Identity is
+            # reconciled independently below.
+            actor_seat = int(observed_actor_seat)
         exclusion_meta: Dict[str, Any] = {
             "status": "not_applicable",
             "candidates": [],
@@ -2681,6 +3592,27 @@ class HandAssembler:
             actor_seat = int(override_seat)
             actor_resolved = True if actor_name else actor_resolved
 
+        identity = self._resolved_identity_for_seat(hand_context, actor_seat)
+        identity_provenance = str(
+            raw_event.get("identity_provenance") or ""
+        ).strip() or None
+        identity_confidence = _safe_float(raw_event.get("identity_confidence"))
+        if identity is not None:
+            identity_actor = str(identity.get("actor") or "").strip()
+            identity_provenance = str(
+                identity.get("provenance") or "RESOLVED_IDENTITY"
+            )
+            identity_confidence = _safe_float(identity.get("confidence"))
+            if not actor_resolved or not actor_name:
+                actor_name = identity_actor
+                actor_resolved = bool(identity_actor)
+            elif _normalize_nick_key(actor_name) != _normalize_nick_key(identity_actor):
+                actor_name = None
+                actor_resolved = False
+                identity_provenance = "CONTRADICTED_IDENTITY"
+        elif actor_seat is not None and not actor_resolved:
+            identity_provenance = identity_provenance or "UNRESOLVED_IDENTITY"
+
         amount = _safe_int(raw_event.get("amount"))
         if override_amount is not None:
             amount = int(override_amount)
@@ -2701,6 +3633,8 @@ class HandAssembler:
             "actor_seat": actor_seat,
             "actor_resolved": bool(actor_resolved),
             "unresolved_actor": unresolved_actor_value,
+            "identity_provenance": identity_provenance,
+            "identity_confidence": identity_confidence,
             "actor_filled_by_exclusion": bool(exclusion_meta.get("status") == "resolved_by_exclusion"),
             "actor_exclusion_status": str(exclusion_meta.get("status") or ""),
             "actor_exclusion_candidates": list(exclusion_meta.get("candidates") or []),
@@ -2711,6 +3645,9 @@ class HandAssembler:
             ),
             "actor_exclusion_reason": str(exclusion_meta.get("reason") or "") or None,
             "amount": amount,
+            "blind_small": _safe_int(raw_event.get("blind_small")),
+            "blind_big": _safe_int(raw_event.get("blind_big")),
+            "ante": _safe_int(raw_event.get("ante")),
             "normalized_amount_candidate": _safe_int(
                 raw_event.get("normalized_amount_candidate")
             ),
@@ -2726,6 +3663,10 @@ class HandAssembler:
             "inferred_reason": str(inferred_reason or "") or None,
             "canonical_action": str(raw_event.get("canonical_action") or "") or None,
             "parse_confidence": _safe_float(raw_event.get("parse_confidence")),
+            "independent_evidence": bool(raw_event.get("independent_evidence")),
+            "ante_observation_trusted": bool(
+                raw_event.get("ante_observation_trusted")
+            ),
             **(
                 {"blind_defensive_evidence": dict(raw_event.get("blind_defensive_evidence") or {})}
                 if raw_event.get("blind_defensive_evidence") else {}
@@ -2755,6 +3696,14 @@ class HandAssembler:
                 or None,
                 "chip_occurrence_id": str(
                     raw_event.get("chip_occurrence_id") or ""
+                )
+                or None,
+                "physical_board_street": str(
+                    raw_event.get("physical_board_street") or ""
+                )
+                or None,
+                "physical_board_evidence_source": str(
+                    raw_event.get("physical_board_evidence_source") or ""
                 )
                 or None,
             },
@@ -2804,6 +3753,23 @@ class HandAssembler:
         # Keep generic fuzzy fallback strict; alias cases are handled above.
         if best_name and best_score >= 0.90:
             return best_name, player_to_seat.get(best_name), True
+
+        if event_type in WINNER_EVENT_TYPES | SHOWDOWN_EVENT_TYPES | UNCALLED_EVENT_TYPES:
+            # Tail rows are roster-bound but have no next-actor order witness.
+            # SequenceMatcher scores a one-glyph substitution in a five-char
+            # nickname only 0.80, even when exactly one frozen-roster identity
+            # is possible.  Admit only a unique single substitution; ambiguity
+            # remains unresolved and no new roster member is created.
+            one_glyph_candidates = [
+                known_name
+                for known_name in known_players
+                if _single_glyph_substitution(
+                    key, _normalize_nick_key(known_name)
+                )
+            ]
+            if len(one_glyph_candidates) == 1:
+                resolved = one_glyph_candidates[0]
+                return resolved, player_to_seat.get(resolved), True
 
         if allow_roster_new and event_type in ROSTER_EVENT_TYPES:
             return actor, player_to_seat.get(actor), True
@@ -3007,9 +3973,15 @@ class HandAssembler:
         if et in {"player_joined", "player_back_in"}:
             table_state["active_players"].add(actor)
             table_state["sitting_out"].discard(actor)
-        elif et in {"player_left", "player_sit_out"}:
+            table_state.setdefault("left_players", set()).discard(actor)
+        elif et == "player_sit_out":
             table_state["active_players"].discard(actor)
             table_state["sitting_out"].add(actor)
+            table_state.setdefault("left_players", set()).discard(actor)
+        elif et == "player_left":
+            table_state["active_players"].discard(actor)
+            table_state["sitting_out"].discard(actor)
+            table_state.setdefault("left_players", set()).add(actor)
 
     def _apply_hand_state_change(self, hand: Dict[str, Any], event: Dict[str, Any]) -> None:
         et = str(event.get("event_type") or "")
@@ -3021,19 +3993,24 @@ class HandAssembler:
         internal["known_players_by_key"][_normalize_nick_key(actor)] = actor
         if et in {"player_joined", "player_back_in"}:
             internal["active_players"].add(actor)
+            internal.setdefault("sitting_out_players", set()).discard(actor)
+            internal.setdefault("left_players_at_open", set()).discard(actor)
             internal["folded_players"].discard(actor)
-        elif et in {"player_left", "player_sit_out"}:
+        elif et == "player_sit_out":
             internal["active_players"].discard(actor)
+            internal.setdefault("sitting_out_players", set()).add(actor)
+            internal.setdefault("left_players_at_open", set()).discard(actor)
+            internal["folded_players"].discard(actor)
+        elif et == "player_left":
+            internal["active_players"].discard(actor)
+            internal.setdefault("sitting_out_players", set()).discard(actor)
+            internal.setdefault("left_players_at_open", set()).add(actor)
             internal["folded_players"].discard(actor)
 
     def _update_blind_level(self, hand: Dict[str, Any], event: Dict[str, Any]) -> None:
         et = str(event.get("event_type") or "")
         amount = _safe_int(event.get("amount"))
-        if et == "posts_small_blind" and amount is not None:
-            hand["blinds"]["small_blind"] = int(amount)
-        elif et == "posts_big_blind" and amount is not None:
-            hand["blinds"]["big_blind"] = int(amount)
-        elif et == "posts_ante" and amount is not None:
+        if et == "posts_ante" and amount is not None:
             hand["ante"] = int(amount)
         elif et == "blinds_set":
             sb = _safe_int(event.get("blind_small"))
@@ -3143,6 +4120,13 @@ class HandAssembler:
                 uncertain = True
             event["stack_before_action"] = before
             event["stack_after_action"] = after
+        elif et == "posts_ante" and amount is None:
+            # An unread personal ante is an unknown debit, not a zero debit.
+            # Keep uncertainty player-scoped, but fail closed for every later
+            # monetary proof involving this actor until ante recovery succeeds.
+            ledger[actor] = None
+            event["stack_before_action"] = before
+            event["stack_after_action"] = None
         else:
             event["stack_before_action"] = before
             event["stack_after_action"] = before
@@ -3175,8 +4159,11 @@ class HandAssembler:
         self._runtime_timing_add_stage("finalize_table_anchor_signals_sec", elapsed)
 
         t0 = time.perf_counter()
+        self._recover_missing_antes(hand)
+        self._rebuild_stack_ledger(hand)
         self._infer_forced_bets(hand)
         self._reconcile_hand_start_stack_baseline(hand)
+        publish_canonical_hand_start_state(hand)
         elapsed = time.perf_counter() - t0
         hand_timing["infer_forced_bets_sec"] = float(round(elapsed, 6))
         self._runtime_timing_add_stage("infer_forced_bets_sec", elapsed)
@@ -3198,6 +4185,77 @@ class HandAssembler:
         hand_timing["primary_visual_math_betting_sec"] = float(round(elapsed, 6))
         self._runtime_timing_add_stage("primary_visual_math_betting_sec", elapsed)
 
+        # Reconcile the new seat-overlay stream only after the existing
+        # PRIMARY result exists. SHADOW is diagnostic-only. APPLY performs a
+        # full second reconstruction from canonical hand start and asks the
+        # same BettingRound authority to admit each candidate transactionally.
+        seat_timeline_mode = SeatTimelineMode.from_value(
+            hand.get("seat_timeline_mode") or "off"
+        )
+        if seat_timeline_mode is not SeatTimelineMode.OFF:
+            t0 = time.perf_counter()
+            seat_candidates = [
+                SeatTimelineEvidence.from_mapping(row)
+                for row in list(hand.get("seat_timeline_candidates") or [])
+                if isinstance(row, dict)
+            ]
+            seat_reconciliation = reconcile_seat_timeline_candidates(
+                list(hand.get("primary_betting_events") or []),
+                seat_candidates,
+                mode=seat_timeline_mode,
+                source_fps=float(hand.get("seat_timeline_source_fps") or 1.0),
+            )
+            seat_report = seat_reconciliation.public()
+            seat_report.pop("final_actions", None)
+            seat_report["baseline_primary_event_count"] = len(
+                list(hand.get("primary_betting_events") or [])
+            )
+            if (
+                seat_timeline_mode is SeatTimelineMode.APPLY
+                and seat_reconciliation.accepted_candidates
+            ):
+                hand["seat_timeline_apply_candidates"] = [
+                    candidate.public()
+                    for candidate in seat_reconciliation.accepted_candidates
+                ]
+                internal = hand.get("_internal") or {}
+                apply_primary_betting_reconstruction(
+                    hand,
+                    anchors=internal.get("table_anchor_by_merge_pos") or {},
+                    start_merge_pos=_safe_int(
+                        internal.get("anchor_window_start_merge_pos")
+                    ),
+                    end_merge_pos_exclusive=_safe_int(
+                        internal.get("anchor_window_end_merge_pos_exclusive")
+                    ),
+                )
+                seat_report["application"] = dict(
+                    (hand.get("primary_betting_report") or {}).get(
+                        "seat_timeline_application"
+                    )
+                    or {}
+                )
+                hand.pop("seat_timeline_apply_candidates", None)
+            else:
+                seat_report["application"] = {
+                    "attempted": 0,
+                    "supported": 0,
+                    "contradicted": 0,
+                    "unresolved": 0,
+                    "state_owner": "PRIMARY_BettingRound",
+                }
+            seat_report["final_primary_event_count"] = len(
+                list(hand.get("primary_betting_events") or [])
+            )
+            hand["seat_timeline_report"] = seat_report
+            elapsed = time.perf_counter() - t0
+            hand_timing["seat_timeline_reconciliation_sec"] = float(
+                round(elapsed, 6)
+            )
+            self._runtime_timing_add_stage(
+                "seat_timeline_reconciliation_sec", elapsed
+            )
+
         t0 = time.perf_counter()
         self._infer_preflop_actions(hand)
         elapsed = time.perf_counter() - t0
@@ -3209,6 +4267,30 @@ class HandAssembler:
         elapsed = time.perf_counter() - t0
         hand_timing["apply_preflop_legality_sec"] = float(round(elapsed, 6))
         self._runtime_timing_add_stage("apply_preflop_legality_sec", elapsed)
+
+        # The first visual/math pass intentionally runs before legacy action
+        # inference.  Reconcile only its explicit blockers after inferred rows
+        # have passed canonical preflop legality, using the same authoritative
+        # NLHE engine and a no-regression publication gate.
+        t0 = time.perf_counter()
+        internal = hand.get("_internal") or {}
+        reconcile_primary_betting_after_canonical_inference(
+            hand,
+            anchors=internal.get("table_anchor_by_merge_pos") or {},
+            start_merge_pos=_safe_int(
+                internal.get("anchor_window_start_merge_pos")
+            ),
+            end_merge_pos_exclusive=_safe_int(
+                internal.get("anchor_window_end_merge_pos_exclusive")
+            ),
+        )
+        elapsed = time.perf_counter() - t0
+        hand_timing["reconcile_primary_after_canonical_sec"] = float(
+            round(elapsed, 6)
+        )
+        self._runtime_timing_add_stage(
+            "reconcile_primary_after_canonical_sec", elapsed
+        )
 
         t0 = time.perf_counter()
         internal = hand.get("_internal") or {}
@@ -3254,6 +4336,48 @@ class HandAssembler:
         self._runtime_timing_add_stage("finalize_stack_state_sec", elapsed)
 
         t0 = time.perf_counter()
+        unresolved_math_players = sorted(
+            {
+                str(slot.get("actor") or "")
+                for slot in (
+                    (hand.get("primary_betting_report") or {}).get(
+                        "mandatory_missing_action_slots", []
+                    )
+                )
+                if isinstance(slot, dict)
+                and bool(slot.get("blocker"))
+                and str(slot.get("actor") or "")
+            }
+            | {
+                str(row.get("actor") or "")
+                for row in (hand.get("stack_state") or {}).get(
+                    "ledger_actions", []
+                )
+                if isinstance(row, dict)
+                and bool(row.get("uncertain"))
+                and str(row.get("actor") or "")
+            }
+        )
+        try:
+            hand["continuous_chip_math_report"] = (
+                self._continuous_chip_math.analyze_hand(
+                    hand,
+                    uncertain_players=unresolved_math_players,
+                )
+            )
+        except Exception as exc:
+            hand["continuous_chip_math_report"] = {
+                "layer": "pokerdom_continuous_chip_accounting_shadow",
+                "math_status": "MATH_UNRESOLVED",
+                "error": f"continuous_chip_math_failed:{exc.__class__.__name__}",
+                "carry_forward": {"safe": False, "players": []},
+                "gpt_api_calls": 0,
+            }
+        elapsed = time.perf_counter() - t0
+        hand_timing["continuous_chip_math_sec"] = float(round(elapsed, 6))
+        self._runtime_timing_add_stage("continuous_chip_math_sec", elapsed)
+
+        t0 = time.perf_counter()
         self._finalize_confidence(hand)
         elapsed = time.perf_counter() - t0
         hand_timing["finalize_confidence_sec"] = float(round(elapsed, 6))
@@ -3278,6 +4402,16 @@ class HandAssembler:
                 )
                 if len(per_hand) > 200:
                     del per_hand[:-200]
+        internal = hand.get("_internal") or {}
+        hand["_stage6_replay_context"] = {
+            "anchors": internal.get("table_anchor_by_merge_pos") or {},
+            "start_merge_pos": _safe_int(
+                internal.get("anchor_window_start_merge_pos")
+            ),
+            "end_merge_pos_exclusive": _safe_int(
+                internal.get("anchor_window_end_merge_pos_exclusive")
+            ),
+        }
         hand.pop("_internal", None)
 
     def _attach_inference_layer(self, hand: Dict[str, Any]) -> None:
@@ -3295,8 +4429,11 @@ class HandAssembler:
     def _apply_rules_validation(self, hand: Dict[str, Any]) -> None:
         transition_forensics = list(((hand.get("transition_validation") or {}).get("forensic_flags") or []))
         try:
-            rules_validation = self._rules_validator.analyze_hand(hand)
-            hand["rules_validation"] = rules_validation
+            parallel = attach_parallel_rules_validation(
+                hand,
+                self._rules_validator,
+            )
+            rules_validation = dict(parallel["old_rules_result"])
             hand["forensic_flags"] = transition_forensics + list(rules_validation.get("forensic_flags") or [])
         except Exception as exc:
             hand["rules_validation"] = {
@@ -3414,11 +4551,21 @@ class HandAssembler:
                 severity="impossible",
                 message="Forced-bet sequence is inconsistent (late ante after blinds).",
             )
-        if bb_seen and not sb_seen:
+        dead_small_blind_supported = bool(
+            str(
+                (hand.get("dead_small_blind_evidence") or {}).get("status")
+                or ""
+            ).upper()
+            == "SUPPORTED"
+        )
+        if bb_seen and not sb_seen and not dead_small_blind_supported:
             push(
                 code="forced_bet_sequence_violation",
                 severity="suspicious",
-                message="Big blind observed without a matching small blind event.",
+                message=(
+                    "Big blind observed without a matching small blind event; "
+                    "dead-small-blind evidence remains unresolved."
+                ),
             )
 
         impossible_codes = {str(row.get("code") or "") for row in impossible}
@@ -4105,23 +5252,6 @@ class HandAssembler:
                 if "bb_seat_inferred_from_bet_amount" not in out["issues"]:
                     out["issues"].append("bb_seat_inferred_from_bet_amount")
 
-        if out.get("sb_seat") is None and out.get("bb_seat") is not None:
-            bb_anchor = int(out.get("bb_seat"))
-            active_cycle = sorted(
-                {
-                    int(seat_no)
-                    for seat_no, flag in dict(out.get("active_seat_signals") or {}).items()
-                    if _safe_int(seat_no) is not None and bool(flag)
-                }
-            )
-            if len(active_cycle) >= 2:
-                if bb_anchor in active_cycle:
-                    bb_idx = active_cycle.index(bb_anchor)
-                    out["sb_seat"] = int(active_cycle[(bb_idx - 1) % len(active_cycle)])
-                    out["sb_seat_confidence"] = max(float(out.get("sb_seat_confidence") or 0.0), 0.52)
-                    if "sb_seat_inferred_from_bet_amount" not in out["issues"]:
-                        out["issues"].append("sb_seat_inferred_from_bet_amount")
-
         sample_count = int(len(samples))
         for seat_no, true_count in sorted(active_votes.items()):
             ratio = float(true_count) / float(max(1, sample_count))
@@ -4163,124 +5293,921 @@ class HandAssembler:
             row for row in showdown_timeline if bool(row.get("split_marker"))
         ]
 
-    def _infer_forced_bets(self, hand: Dict[str, Any]) -> None:
+    def _independent_table_blind_posting_evidence(
+        self,
+        hand: Dict[str, Any],
+        *,
+        event_type: str,
+        seat_no: int,
+    ) -> Optional[Dict[str, Any]]:
+        table_anchor = dict(hand.get("table_anchor_signals") or {})
+        role = "sb" if event_type == "posts_small_blind" else "bb"
+        role_seat = _safe_int(table_anchor.get(f"{role}_seat"))
+        role_confidence = float(
+            _safe_float(table_anchor.get(f"{role}_seat_confidence")) or 0.0
+        )
+        bet_amount = _safe_int(
+            dict(table_anchor.get("bet_amount_by_seat") or {}).get(int(seat_no))
+        )
+        amount_confidence = float(
+            _safe_float(
+                dict(table_anchor.get("bet_amount_confidence_by_seat") or {}).get(
+                    int(seat_no)
+                )
+            )
+            or 0.0
+        )
+        issues = {str(value) for value in table_anchor.get("issues") or []}
+        conflict = f"conflicting_bet_amount_anchor:seat{int(seat_no)}"
+        inferred_role = f"{role}_seat_inferred_from_bet_amount"
+        if not (
+            role_seat == int(seat_no)
+            and bet_amount is not None
+            and int(bet_amount) > 0
+            and role_confidence >= TRUSTED_TABLE_BLIND_POST_CONFIDENCE
+            and amount_confidence >= TRUSTED_TABLE_BLIND_POST_CONFIDENCE
+            and conflict not in issues
+            and inferred_role not in issues
+        ):
+            return None
+        confidence = min(role_confidence, amount_confidence)
+        return {
+            "state": "observed",
+            "trusted": True,
+            "independent_evidence": True,
+            "source": "table_blind_marker_and_seat_bet_roi",
+            "source_roi": "table.seat_blind_marker+table.seat_bet_amount",
+            "confidence": float(confidence),
+            "actor_seat": int(seat_no),
+            "amount": int(bet_amount),
+        }
+
+    def _trusted_current_ante_levels(self, hand: Dict[str, Any]) -> List[int]:
+        values: set[int] = set()
+        for event in list((hand.get("_internal") or {}).get("all_events") or []):
+            if not isinstance(event, dict):
+                continue
+            if str(event.get("event_type") or "").strip().lower() != "ante_set":
+                continue
+            amount = _safe_int(event.get("ante"))
+            if amount is None or amount <= 0:
+                continue
+            source = dict(event.get("source") or {})
+            raw_line = str(source.get("raw_line") or "")
+            confidence = float(_safe_float(event.get("parse_confidence")) or 0.0)
+            trusted = bool(
+                event.get("independent_evidence")
+                or event.get("ante_level_trusted")
+                or (confidence >= 0.80 and str(amount) in raw_line)
+            )
+            if trusted:
+                values.add(int(amount))
+        return sorted(values)
+
+    def _ante_stack_delta_evidence(
+        self,
+        hand: Dict[str, Any],
+    ) -> Dict[str, List[Dict[str, Any]]]:
+        internal = hand.get("_internal") or {}
+        anchors = internal.get("table_anchor_by_merge_pos") or {}
+        if not isinstance(anchors, dict):
+            return {}
+        window_start = _safe_int(internal.get("anchor_window_start_merge_pos"))
+        window_end = _safe_int(
+            internal.get("anchor_window_end_merge_pos_exclusive")
+        )
+        seat_by_player = {
+            str(player): int(seat)
+            for seat, player in dict(internal.get("seat_map") or {}).items()
+            if str(player or "").strip()
+        }
+        all_events = [
+            event
+            for event in list(internal.get("all_events") or [])
+            if isinstance(event, dict)
+        ]
+        result: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+        for target in list(hand.get("forced_bets") or []):
+            if (
+                str(target.get("event_type") or "").strip().lower()
+                != "posts_ante"
+                or _safe_int(target.get("amount")) is not None
+            ):
+                continue
+            actor = str(target.get("actor") or "").strip()
+            seat = seat_by_player.get(actor)
+            target_pos = _safe_int((target.get("source") or {}).get("merge_frame_pos"))
+            if not actor or seat is None or target_pos is None:
+                continue
+            trusted_stack_rows: List[Tuple[int, int]] = []
+            for raw_pos, raw in anchors.items():
+                pos = _safe_int(raw_pos)
+                if pos is None or not isinstance(raw, dict):
+                    continue
+                if window_start is not None and pos < window_start:
+                    continue
+                if window_end is not None and pos >= window_end:
+                    continue
+                values = dict(raw.get("stack_chips_by_seat") or {})
+                value = _safe_int(values.get(seat, values.get(str(seat))))
+                if value is None or value < 0:
+                    continue
+                states = dict(raw.get("stack_observation_state_by_seat") or {})
+                state = str(states.get(seat, states.get(str(seat))) or "")
+                if state and state not in {
+                    "VALID_STACK_OBSERVATION",
+                    "UNCHANGED_STACK",
+                }:
+                    continue
+                trusted_stack_rows.append((int(pos), int(value)))
+            before_rows = [row for row in trusted_stack_rows if row[0] < target_pos]
+            after_rows = [row for row in trusted_stack_rows if row[0] > target_pos]
+            if not before_rows or not after_rows:
+                continue
+            before_pos, before = max(before_rows, key=lambda item: item[0])
+            after_pos, after = min(after_rows, key=lambda item: item[0])
+            monetary_between = []
+            for event in all_events:
+                if str(event.get("actor") or "").strip() != actor:
+                    continue
+                if str(event.get("event_type") or "") not in STACK_UPDATE_EVENT_TYPES:
+                    continue
+                event_pos = _safe_int((event.get("source") or {}).get("merge_frame_pos"))
+                if (
+                    event_pos is not None
+                    and before_pos < int(event_pos) < after_pos
+                ):
+                    monetary_between.append(event)
+            target_is_only_monetary_event = bool(
+                len(monetary_between) == 1 and monetary_between[0] is target
+            )
+            result[actor].append(
+                {
+                    "before": before,
+                    "after": after,
+                    "trusted": target_is_only_monetary_event,
+                    "other_monetary_event_between": not target_is_only_monetary_event,
+                    "before_merge_frame_pos": before_pos,
+                    "after_merge_frame_pos": after_pos,
+                    "source": "trusted_neighbor_table_stack_observations",
+                }
+            )
+        return dict(result)
+
+    def _ante_forced_bet_math_evidence(
+        self,
+        hand: Dict[str, Any],
+    ) -> Dict[str, List[Dict[str, Any]]]:
+        baseline = dict(hand.get("hand_start_stack_baseline") or {})
+        certificate = dict(baseline.get("forced_bet_reflection_certificate") or {})
+        if str(certificate.get("status") or "").upper() != "SUPPORTED":
+            return {}
+        seat_map = {
+            int(seat): str(player)
+            for seat, player in dict(hand.get("seat_map") or {}).items()
+            if _safe_int(seat) is not None and str(player or "").strip()
+        }
+        rows = {
+            int(seat): dict(row)
+            for seat, row in dict(baseline.get("seats") or {}).items()
+            if _safe_int(seat) is not None and isinstance(row, dict)
+        }
+        forced = [
+            row for row in list(hand.get("forced_bets") or []) if isinstance(row, dict)
+        ]
+        result: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+        for seat, actor in seat_map.items():
+            row = rows.get(seat, {})
+            final = _safe_int(
+                row.get("post_forced_stack", row.get("observed_visual_stack"))
+            )
+            baseline_source = str(row.get("baseline_source") or "")
+            start = _safe_int(row.get("pre_forced_stack"))
+            if start is None and baseline_source != "current_epoch_hand_start_snapshot":
+                start = _safe_int((hand.get("starting_stacks") or {}).get(actor))
+            actor_forced = [
+                event for event in forced if str(event.get("actor") or "") == actor
+            ]
+            unknown = [event for event in actor_forced if _safe_int(event.get("amount")) is None]
+            if len(unknown) != 1 or str(unknown[0].get("event_type") or "") != "posts_ante":
+                continue
+            known_other = sum(
+                int(_safe_int(event.get("amount")) or 0)
+                for event in actor_forced
+                if event is not unknown[0]
+            )
+            trusted = bool(
+                start is not None
+                and final is not None
+                and bool(row.get("forced_bets_already_reflected"))
+                and str(row.get("confidence") or "").lower()
+                in {"high", "trusted", "carried"}
+            )
+            result[actor].append(
+                {
+                    "start": start,
+                    "final_after_forced": final,
+                    "known_other_forced": known_other,
+                    "trusted": trusted,
+                    "other_unknown_monetary_event": False,
+                    "source": "certified_hand_start_forced_bet_reflection",
+                }
+            )
+        return dict(result)
+
+    def _recover_missing_antes(self, hand: Dict[str, Any]) -> None:
+        internal = hand.get("_internal") or {}
+        seat_map = {
+            int(seat): str(player)
+            for seat, player in dict(internal.get("seat_map") or {}).items()
+            if _safe_int(seat) is not None and str(player or "").strip()
+        }
+        active = {
+            str(player)
+            for player in hand.get("active_players_at_hand_start") or []
+            if str(player or "").strip()
+        }
+        sitting_out = {
+            str(player)
+            for player in internal.get("sitting_out_players") or []
+            if str(player or "").strip()
+        }
+        explicitly_left = {
+            str(player)
+            for player in internal.get("left_players_at_open") or []
+            if str(player or "").strip()
+        }
+        obligated = [
+            player
+            for _, player in sorted(seat_map.items())
+            if player in ((active | sitting_out) - explicitly_left)
+        ]
+        if not obligated:
+            obligated = [player for _, player in sorted(seat_map.items())]
+        normalization = dict(hand.get("starting_stack_normalization") or {})
+        report = recover_missing_ante_contributions(
+            forced_bets=hand.get("forced_bets") or [],
+            obligated_players=obligated,
+            starting_stacks=hand.get("starting_stacks") or {},
+            trusted_level_antes=self._trusted_current_ante_levels(hand),
+            stack_delta_evidence=self._ante_stack_delta_evidence(hand),
+            ante_pool_evidence=dict(
+                normalization.get("ante_pool_recovery_evidence") or {}
+            ),
+            forced_bet_math_evidence=self._ante_forced_bet_math_evidence(hand),
+        )
+        hand["ante_recovery"] = report
+        if report.get("status") in {"UNRESOLVED", "CONTRADICTION"}:
+            hand["confidence_flags"]["unresolved_ante"] = True
+        recovered_amounts = {
+            int(row["amount"])
+            for row in report.get("results") or []
+            if row.get("status") == "SUPPORTED" and _safe_int(row.get("amount")) is not None
+        }
+        known_amounts = {
+            int(event["amount"])
+            for event in hand.get("forced_bets") or []
+            if str(event.get("event_type") or "") == "posts_ante"
+            and _safe_int(event.get("amount")) is not None
+        }
+        all_amounts = recovered_amounts | known_amounts
+        if len(all_amounts) == 1:
+            hand["ante"] = next(iter(all_amounts))
+        elif len(all_amounts) > 1:
+            hand["ante"] = None
+
+    def _infer_forced_bets(
+        self,
+        hand: Dict[str, Any],
+        *,
+        _forced_followup: bool = False,
+    ) -> None:
         self._resolve_blind_source_of_truth(hand)
         internal = hand["_internal"]
         seat_map = internal["seat_map"]
         player_to_seat = internal["player_to_seat"]
         table_anchor = dict(hand.get("table_anchor_signals") or {})
-        active_players = [p for p in hand.get("active_players_at_hand_start", []) if p in player_to_seat]
-        active_seats = sorted({player_to_seat[p] for p in active_players})
-        if len(active_seats) < 2:
+        sitting_out = {
+            str(player)
+            for player in internal.get("sitting_out_players") or []
+            if str(player or "").strip()
+        }
+        sitting_out.update(
+            seat_map[int(seat)]
+            for seat, row in dict(
+                (hand.get("starting_stack_normalization") or {}).get("seats")
+                or {}
+            ).items()
+            if _safe_int(seat) is not None
+            and int(seat) in seat_map
+            and isinstance(row, dict)
+            and str(row.get("seat_state") or "").upper() == "SITOUT"
+        )
+        explicitly_left = {
+            str(player)
+            for player in internal.get("left_players_at_open") or []
+            if str(player or "").strip()
+        }
+        active_players = [
+            player
+            for player in hand.get("active_players_at_hand_start", [])
+            if player in player_to_seat
+        ]
+        occupied_players = (set(active_players) | sitting_out) - explicitly_left
+        occupied_seats = sorted(
+            int(seat)
+            for seat, player in seat_map.items()
+            if player in occupied_players
+        )
+        occupied_seats = sorted(
+            set(occupied_seats)
+            | {
+                int(seat)
+                for seat in internal.get("occupied_seats") or set()
+                if _safe_int(seat) is not None
+            }
+        )
+        if len(occupied_seats) < 2:
             return
 
         forced = hand["forced_bets"]
-        sb_event = next((ev for ev in forced if ev.get("event_type") == "posts_small_blind" and ev.get("actor_seat") is not None), None)
-        bb_event = next((ev for ev in forced if ev.get("event_type") == "posts_big_blind" and ev.get("actor_seat") is not None), None)
-        sb_seat = int(sb_event["actor_seat"]) if sb_event and sb_event.get("actor_seat") is not None else internal.get("sb_seat")
-        bb_seat = int(bb_event["actor_seat"]) if bb_event and bb_event.get("actor_seat") is not None else internal.get("bb_seat")
-        if sb_seat is None and _safe_int(table_anchor.get("sb_seat")) is not None:
-            sb_seat = int(_safe_int(table_anchor.get("sb_seat")) or 0)
-            internal["sb_seat"] = int(sb_seat)
-        if bb_seat is None and _safe_int(table_anchor.get("bb_seat")) is not None:
-            bb_seat = int(_safe_int(table_anchor.get("bb_seat")) or 0)
-            internal["bb_seat"] = int(bb_seat)
+        sb_event = next(
+            (
+                event
+                for event in forced
+                if event.get("event_type") == "posts_small_blind"
+                and event.get("actor_seat") is not None
+            ),
+            None,
+        )
+        bb_event = next(
+            (
+                event
+                for event in forced
+                if event.get("event_type") == "posts_big_blind"
+                and event.get("actor_seat") is not None
+            ),
+            None,
+        )
+        sb_seat = (
+            int(sb_event["actor_seat"])
+            if sb_event is not None
+            else _safe_int(internal.get("sb_seat"))
+        )
+        bb_seat = (
+            int(bb_event["actor_seat"])
+            if bb_event is not None
+            else _safe_int(internal.get("bb_seat"))
+        )
+        role_evidence_by_type: Dict[str, Dict[str, Any]] = {}
+        role_conflicts: List[Dict[str, Any]] = []
 
-        table_bet_map = dict(table_anchor.get("bet_amount_by_seat") or {})
-        if _safe_int(hand["blinds"].get("small_blind")) is None and sb_seat is not None:
-            sb_anchor_amount = _safe_int(table_bet_map.get(int(sb_seat)))
-            if sb_anchor_amount is not None and sb_anchor_amount > 0:
-                hand["blinds"]["small_blind"] = int(sb_anchor_amount)
-        if _safe_int(hand["blinds"].get("big_blind")) is None and bb_seat is not None:
-            bb_anchor_amount = _safe_int(table_bet_map.get(int(bb_seat)))
-            if bb_anchor_amount is not None and bb_anchor_amount > 0:
-                hand["blinds"]["big_blind"] = int(bb_anchor_amount)
+        def role_source_rank(source: str) -> int:
+            value = str(source or "")
+            if value.startswith("existing_"):
+                return 600
+            if value == "trusted_table_blind_role_anchor":
+                return 550
+            if value in {
+                "proven_small_blind_plus_occupied_rotation",
+                (
+                    "explicit_small_blind_role_amount_plus_full_occupied_"
+                    "rotation_from_proven_big_blind"
+                ),
+            }:
+                return 500
+            if value.startswith("previous_big_blind_position"):
+                return 300
+            return 100
 
-        if sb_seat is None and bb_seat is not None:
-            inferred_sb = self._prev_seat(bb_seat, active_seats)
-            if inferred_sb is not None:
-                sb_amount = _safe_int(hand["blinds"].get("small_blind"))
-                bb_amount = _safe_int(hand["blinds"].get("big_blind"))
-                if sb_amount is None and bb_amount is not None:
-                    sb_amount = max(1, int(bb_amount // 2))
-                player = seat_map.get(inferred_sb)
-                if player and sb_amount is not None:
-                    inf = self._make_inferred_event(
-                        hand=hand,
-                        event_type="posts_small_blind",
-                        actor=player,
-                        seat_no=inferred_sb,
-                        amount=sb_amount,
-                        street="preflop",
-                        reason="safe_blind_rotation_from_known_bb_and_active_seats",
+        def confirm_role(
+            *,
+            event_type: str,
+            seat_no: Optional[int],
+            source: str,
+            confidence: float,
+        ) -> None:
+            nonlocal sb_seat, bb_seat
+            if seat_no is None:
+                return
+            seat_value = int(seat_no)
+            current = sb_seat if event_type == "posts_small_blind" else bb_seat
+            new_rank = role_source_rank(source)
+            current_evidence = dict(role_evidence_by_type.get(event_type) or {})
+            current_rank = int(current_evidence.get("authority_rank") or 0)
+            if current is not None and int(current) != seat_value:
+                conflict = {
+                    "event_type": event_type,
+                    "existing_seat": int(current),
+                    "existing_source": current_evidence.get("source"),
+                    "existing_authority_rank": current_rank,
+                    "candidate_seat": seat_value,
+                    "candidate_source": source,
+                    "candidate_authority_rank": new_rank,
+                }
+                if new_rank <= current_rank:
+                    conflict["decision"] = "REJECT_LOWER_OR_EQUAL_AUTHORITY"
+                    role_conflicts.append(conflict)
+                    return
+                conflict["decision"] = "REPLACE_LOWER_AUTHORITY"
+                role_conflicts.append(conflict)
+            if event_type == "posts_small_blind":
+                sb_seat = seat_value
+                internal["sb_seat"] = seat_value
+            else:
+                bb_seat = seat_value
+                internal["bb_seat"] = seat_value
+            role_evidence_by_type[event_type] = {
+                "state": "PROVEN",
+                "source": source,
+                "seat": seat_value,
+                "confidence": float(confidence),
+                "authority_rank": new_rank,
+            }
+
+        def existing_role_is_proven(event: Dict[str, Any]) -> bool:
+            evidence = dict(event.get("blind_evidence") or {})
+            confidence = float(event.get("parse_confidence") or 0.0)
+            amount = _safe_int(event.get("amount"))
+            normalized_amount_is_independent = bool(
+                amount is not None
+                and _safe_int(event.get("normalized_amount_candidate")) == amount
+                and "pattern"
+                in str(event.get("amount_resolution_source") or "").lower()
+                and "contextual"
+                not in str(event.get("pattern_name") or "").lower()
+            )
+            structurally_bound_role = bool(
+                evidence.get("trusted")
+                and evidence.get("independent_evidence")
+                and str(evidence.get("source") or "")
+                == "explicit_blind_role_amount_bound_to_proven_cycle_seat"
+            )
+            return bool(
+                not event.get("inferred")
+                and _safe_int(event.get("actor_seat")) is not None
+                and (
+                    structurally_bound_role
+                    or (
+                        confidence >= 0.80
+                        and (
+                            event.get("independent_evidence")
+                            or evidence.get("trusted")
+                            or normalized_amount_is_independent
+                        )
                     )
-                    forced.append(inf)
-                    internal["sb_seat"] = inferred_sb
-                    self._update_blind_level(hand, inf)
-                    self._apply_stack_update(hand, inf)
-                    internal["inferred_forced_bets_count"] += 1
+                )
+            )
 
-        if bb_seat is None and sb_seat is not None:
-            inferred_bb = self._next_seat(sb_seat, active_seats)
+        if sb_event is not None and existing_role_is_proven(sb_event):
+            confirm_role(
+                event_type="posts_small_blind",
+                seat_no=_safe_int(sb_event.get("actor_seat")),
+                source="existing_small_blind_event",
+                confidence=float(sb_event.get("parse_confidence") or 1.0),
+            )
+        if bb_event is not None and existing_role_is_proven(bb_event):
+            confirm_role(
+                event_type="posts_big_blind",
+                seat_no=_safe_int(bb_event.get("actor_seat")),
+                source="existing_big_blind_event",
+                confidence=float(bb_event.get("parse_confidence") or 1.0),
+            )
+
+        transition = dict(internal.get("transition_context_at_open") or {})
+        previous_bb_seat = _safe_int(transition.get("previous_big_blind_seat"))
+        previous_seat_map = {
+            int(seat): str(player)
+            for seat, player in dict(transition.get("previous_seat_map") or {}).items()
+            if _safe_int(seat) is not None and str(player or "").strip()
+        }
+        if (
+            self._is_pokerdom_mtt_hand(hand)
+            and previous_bb_seat is not None
+            and int(previous_bb_seat) in previous_seat_map
+        ):
+            nominal_sb_seat = int(previous_bb_seat)
+            nominal_bb_seat = self._next_active_seat_after(
+                nominal_sb_seat, occupied_seats
+            )
+            confirm_role(
+                event_type="posts_small_blind",
+                seat_no=nominal_sb_seat,
+                source="previous_big_blind_position_rotation",
+                confidence=1.0,
+            )
+            confirm_role(
+                event_type="posts_big_blind",
+                seat_no=nominal_bb_seat,
+                source="previous_big_blind_position_plus_occupied_rotation",
+                confidence=1.0,
+            )
+
+        anchor_sb = _safe_int(table_anchor.get("sb_seat"))
+        anchor_bb = _safe_int(table_anchor.get("bb_seat"))
+        anchor_issues = {str(value) for value in table_anchor.get("issues") or []}
+        for role, event_type, anchor_seat in (
+            ("sb", "posts_small_blind", anchor_sb),
+            ("bb", "posts_big_blind", anchor_bb),
+        ):
+            role_confidence = float(
+                _safe_float(table_anchor.get(f"{role}_seat_confidence")) or 0.0
+            )
+            if (
+                anchor_seat is not None
+                and role_confidence >= TRUSTED_TABLE_BLIND_POST_CONFIDENCE
+                and f"{role}_seat_inferred_from_bet_amount" not in anchor_issues
+            ):
+                confirm_role(
+                    event_type=event_type,
+                    seat_no=int(anchor_seat),
+                    source="trusted_table_blind_role_anchor",
+                    confidence=role_confidence,
+                )
+        if (
+            sb_seat is None
+            and anchor_sb is not None
+            and float(_safe_float(table_anchor.get("sb_seat_confidence")) or 0.0)
+            >= 0.55
+        ):
+            sb_seat = int(anchor_sb)
+            internal["sb_seat"] = int(anchor_sb)
+        if (
+            bb_seat is None
+            and anchor_bb is not None
+            and float(_safe_float(table_anchor.get("bb_seat_confidence")) or 0.0)
+            >= 0.55
+        ):
+            bb_seat = int(anchor_bb)
+            internal["bb_seat"] = int(anchor_bb)
+
+        # A known SB position can establish the nominal next BB position, but
+        # only a separately proven role may establish the next occupied role.
+        # Role proof plus the PokerDom MTT contract is handled below; rotation
+        # and a level amount alone are still never physical posting evidence.
+        sb_role_evidence = dict(
+            role_evidence_by_type.get("posts_small_blind") or {}
+        )
+        explicit_unresolved_bb_rows = [
+            event
+            for event in forced
+            if str(event.get("event_type") or "") == "posts_big_blind"
+            and _safe_int(event.get("actor_seat")) is None
+            and _safe_int(event.get("amount")) is not None
+            and int(_safe_int(event.get("amount")) or 0) > 0
+            and not bool(event.get("inferred"))
+        ]
+        if (
+            sb_seat is not None
+            and int(sb_role_evidence.get("authority_rank") or 0) >= 500
+            and len(explicit_unresolved_bb_rows) == 1
+        ):
+            inferred_bb = self._next_seat(int(sb_seat), occupied_seats)
             if inferred_bb is not None:
-                bb_amount = _safe_int(hand["blinds"].get("big_blind"))
-                sb_amount = _safe_int(hand["blinds"].get("small_blind"))
-                if bb_amount is None and sb_amount is not None:
-                    bb_amount = int(sb_amount * 2)
-                player = seat_map.get(inferred_bb)
-                if player and bb_amount is not None:
-                    inf = self._make_inferred_event(
-                        hand=hand,
-                        event_type="posts_big_blind",
-                        actor=player,
-                        seat_no=inferred_bb,
-                        amount=bb_amount,
-                        street="preflop",
-                        reason="safe_blind_rotation_from_known_sb_and_active_seats",
-                    )
-                    forced.append(inf)
-                    internal["bb_seat"] = inferred_bb
-                    self._update_blind_level(hand, inf)
-                    self._apply_stack_update(hand, inf)
-                    internal["inferred_forced_bets_count"] += 1
+                confirm_role(
+                    event_type="posts_big_blind",
+                    seat_no=int(inferred_bb),
+                    source="proven_small_blind_plus_occupied_rotation",
+                    confidence=float(sb_role_evidence.get("confidence") or 0.0),
+                )
+
+        unresolved_by_type: Dict[str, List[Dict[str, Any]]] = {
+            event_type: [
+                event
+                for event in forced
+                if str(event.get("event_type") or "") == event_type
+                and _safe_int(event.get("actor_seat")) is None
+                and _safe_int(event.get("amount")) is not None
+                and int(_safe_int(event.get("amount")) or 0) > 0
+                and not bool(event.get("inferred"))
+            ]
+            for event_type in ("posts_small_blind", "posts_big_blind")
+        }
+
+        # On a completely occupied table an explicit SB role+amount row and a
+        # proven BB seat determine the missing SB identity without guessing a
+        # nickname.  Do not use this backward step across an empty/dead seat;
+        # that case remains governed by dead-small-blind evidence.
+        if (
+            bb_seat is not None
+            and "posts_big_blind" in role_evidence_by_type
+            and int(
+                dict(role_evidence_by_type["posts_big_blind"]).get(
+                    "authority_rank"
+                )
+                or 0
+            )
+            >= 500
+            and len(unresolved_by_type["posts_small_blind"]) == 1
+            and len(occupied_seats) == int(self.max_seats)
+            and set(occupied_seats) == set(range(1, int(self.max_seats) + 1))
+            and not explicitly_left
+        ):
+            inferred_sb = self._prev_seat(int(bb_seat), occupied_seats)
+            if inferred_sb is not None:
+                confirm_role(
+                    event_type="posts_small_blind",
+                    seat_no=int(inferred_sb),
+                    source=(
+                        "explicit_small_blind_role_amount_plus_full_occupied_"
+                        "rotation_from_proven_big_blind"
+                    ),
+                    confidence=float(
+                        role_evidence_by_type["posts_big_blind"].get(
+                            "confidence"
+                        )
+                        or 0.0
+                    ),
+                )
+
+        created_post = False
+
+        # The cached row may prove the physical role and amount while OCR leaves
+        # only the actor unresolved.  A separately proven blind-cycle seat binds
+        # that fact to the current occupant.  Conflicting/multiple rows remain
+        # unresolved and are never majority-voted.
+        for event_type, role_seat in (
+            ("posts_small_blind", sb_seat),
+            ("posts_big_blind", bb_seat),
+        ):
+            candidates = unresolved_by_type[event_type]
+            role_evidence = dict(role_evidence_by_type.get(event_type) or {})
+            if (
+                role_seat is None
+                or str(role_evidence.get("state") or "").upper() != "PROVEN"
+                or len(candidates) != 1
+            ):
+                continue
+            candidate = candidates[0]
+            candidate["actor_seat"] = int(role_seat)
+            identity = self._resolved_identity_for_seat(hand, int(role_seat))
+            player = str((identity or {}).get("actor") or "").strip() or None
+            exclusion_candidates = {
+                str(value)
+                for value in candidate.get("actor_exclusion_candidates") or []
+                if str(value or "").strip()
+            }
+            if (
+                not player
+                or player in explicitly_left
+                or (
+                    exclusion_candidates
+                    and str(player) not in exclusion_candidates
+                )
+            ):
+                candidate["actor"] = None
+                candidate["actor_resolved"] = False
+                candidate["unresolved_actor"] = (
+                    candidate.get("unresolved_actor") or "[missing_actor_raw]"
+                )
+                candidate["actor_resolution_mode"] = "seat_bound_identity_unresolved"
+                candidate["identity_provenance"] = (
+                    "CONTRADICTED_IDENTITY"
+                    if player and exclusion_candidates
+                    else "UNRESOLVED_IDENTITY"
+                )
+                candidate["actor_filled_by_blind_role"] = False
+                candidate["blind_evidence"] = {
+                    "evidence_type": "actual_post",
+                    "state": "observed",
+                    "trusted": True,
+                    "valid_level": is_valid_blind_value(candidate.get("amount")),
+                    "confidence": min(
+                        float(candidate.get("parse_confidence") or 0.0),
+                        float(role_evidence.get("confidence") or 0.0),
+                    ),
+                    "independent_evidence": True,
+                    "source": "explicit_blind_role_amount_bound_to_proven_cycle_seat",
+                    "source_roi": "chat.chat_log+forced_bet_cycle",
+                    "role_evidence": role_evidence,
+                }
+                created_post = True
+                continue
+            candidate["actor"] = str(player)
+            candidate["actor_resolved"] = True
+            candidate["unresolved_actor"] = None
+            candidate["actor_resolution_mode"] = "filled_by_proven_blind_role"
+            candidate["identity_provenance"] = str(
+                identity.get("provenance") or "RESOLVED_IDENTITY"
+            )
+            candidate["identity_confidence"] = _safe_float(
+                identity.get("confidence")
+            )
+            candidate["actor_filled_by_blind_role"] = True
+            candidate["actor_exclusion_status"] = "resolved_by_blind_role"
+            candidate["actor_exclusion_reason"] = (
+                "explicit_role_amount_intersected_with_proven_blind_cycle_seat"
+            )
+            candidate["blind_evidence"] = {
+                "evidence_type": "actual_post",
+                "state": "observed",
+                "trusted": True,
+                "valid_level": is_valid_blind_value(candidate.get("amount")),
+                "confidence": min(
+                    float(candidate.get("parse_confidence") or 0.0),
+                    float(role_evidence.get("confidence") or 0.0),
+                ),
+                "independent_evidence": True,
+                "source": (
+                    "explicit_blind_role_amount_bound_to_proven_cycle_seat"
+                ),
+                "source_roi": "chat.chat_log+forced_bet_cycle",
+                "role_evidence": role_evidence,
+            }
+            self._apply_stack_update(hand, candidate)
+            created_post = True
+
+        # In particular, never choose the previous *active* seat as SB from a
+        # known BB.  That shortcut erases an empty/dead SB position.
+        self._refresh_dead_small_blind_evidence(hand)
 
         sb_amount_known = _safe_int(hand["blinds"].get("small_blind"))
         bb_amount_known = _safe_int(hand["blinds"].get("big_blind"))
-        has_sb_event = any(ev.get("event_type") == "posts_small_blind" and _safe_int(ev.get("actor_seat")) is not None for ev in forced)
-        has_bb_event = any(ev.get("event_type") == "posts_big_blind" and _safe_int(ev.get("actor_seat")) is not None for ev in forced)
+        has_sb_event = any(
+            event.get("event_type") == "posts_small_blind"
+            and _safe_int(event.get("actor_seat")) is not None
+            for event in forced
+        )
+        has_bb_event = any(
+            event.get("event_type") == "posts_big_blind"
+            and _safe_int(event.get("actor_seat")) is not None
+            for event in forced
+        )
+        for event_type, seat_no, amount, already_seen in (
+            ("posts_small_blind", sb_seat, sb_amount_known, has_sb_event),
+            ("posts_big_blind", bb_seat, bb_amount_known, has_bb_event),
+        ):
+            if (
+                already_seen
+                or seat_no is None
+            ):
+                continue
+            player = seat_map.get(int(seat_no))
+            posting_evidence = self._independent_table_blind_posting_evidence(
+                hand,
+                event_type=event_type,
+                seat_no=int(seat_no),
+            )
+            if not player:
+                continue
+            stack_ledger = dict(internal.get("stack_ledger") or {})
+            known_stack = (
+                _safe_int(stack_ledger.get(player))
+                if player in stack_ledger
+                else None
+            )
+            role_evidence = dict(role_evidence_by_type.get(event_type) or {})
+            role_source = str(role_evidence.get("source") or "")
+            opposite_type = (
+                "posts_big_blind"
+                if event_type == "posts_small_blind"
+                else "posts_small_blind"
+            )
+            opposite_physical_post = any(
+                str(event.get("event_type") or "") == opposite_type
+                and _safe_int(event.get("actor_seat")) is not None
+                and _safe_int(event.get("amount")) is not None
+                for event in forced
+            )
+            previous_identity_stable = bool(
+                not role_source.startswith("previous_big_blind_position")
+                or previous_seat_map.get(int(seat_no)) == str(player)
+            )
+            mandatory_sitout_post = bool(
+                posting_evidence is None
+                and player in sitting_out
+                and player not in explicitly_left
+                and self._is_pokerdom_mtt_hand(hand)
+                and self._blind_level_is_confirmed(hand)
+                and str(role_evidence.get("state") or "").upper() == "PROVEN"
+            )
+            mandatory_active_rotation_post = bool(
+                posting_evidence is None
+                and player in active_players
+                and player not in explicitly_left
+                and not bool(hand.get("authoritative_epoch_partial"))
+                and self._is_pokerdom_mtt_hand(hand)
+                and self._blind_level_is_confirmed(hand)
+                and str(role_evidence.get("state") or "").upper() == "PROVEN"
+                and "rotation" in role_source
+                and opposite_physical_post
+                and previous_identity_stable
+                and known_stack is not None
+                and int(known_stack) > 0
+            )
+            mandatory_auto_post = bool(
+                mandatory_sitout_post or mandatory_active_rotation_post
+            )
+            if posting_evidence is None and not mandatory_auto_post:
+                continue
 
-        if not has_sb_event and sb_seat is not None and sb_amount_known is not None and sb_amount_known > 0:
-            sb_player = seat_map.get(int(sb_seat))
-            if sb_player and int(sb_seat) in active_seats:
-                inf = self._make_inferred_event(
-                    hand=hand,
-                    event_type="posts_small_blind",
-                    actor=sb_player,
-                    seat_no=int(sb_seat),
-                    amount=int(sb_amount_known),
-                    street="preflop",
-                    reason="missing_sb_event_filled_from_anchor_and_blind_level",
+            if mandatory_auto_post:
+                if amount is None or int(amount) <= 0:
+                    continue
+                actual_amount = (
+                    min(max(0, int(known_stack)), int(amount))
+                    if known_stack is not None
+                    else None
                 )
-                forced.append(inf)
-                self._apply_stack_update(hand, inf)
-                internal["inferred_forced_bets_count"] += 1
-
-        if not has_bb_event and bb_seat is not None and bb_amount_known is not None and bb_amount_known > 0:
-            bb_player = seat_map.get(int(bb_seat))
-            if bb_player and int(bb_seat) in active_seats:
-                inf = self._make_inferred_event(
-                    hand=hand,
-                    event_type="posts_big_blind",
-                    actor=bb_player,
-                    seat_no=int(bb_seat),
-                    amount=int(bb_amount_known),
-                    street="preflop",
-                    reason="missing_bb_event_filled_from_anchor_and_blind_level",
+                inference_reason = (
+                    "mandatory_occupied_sitout_blind_auto_post_from_proven_role"
+                    if mandatory_sitout_post
+                    else (
+                        "mandatory_occupied_active_blind_auto_post_from_proven_"
+                        "rotation_and_current_stack"
+                    )
                 )
-                forced.append(inf)
-                self._apply_stack_update(hand, inf)
-                internal["inferred_forced_bets_count"] += 1
+            else:
+                actual_amount = _safe_int(posting_evidence.get("amount"))
+                if (
+                    actual_amount is None
+                    or int(actual_amount) <= 0
+                    or (
+                        amount is not None
+                        and int(amount) > 0
+                        and int(actual_amount) > int(amount)
+                    )
+                ):
+                    continue
+                role_evidence = {}
+                inference_reason = (
+                    "missing_blind_chat_event_derived_from_independent_table_posting_evidence"
+                )
+            inferred = self._make_inferred_event(
+                hand=hand,
+                event_type=event_type,
+                actor=player,
+                seat_no=int(seat_no),
+                amount=(int(actual_amount) if actual_amount is not None else None),
+                street="preflop",
+                reason=inference_reason,
+            )
+            if mandatory_auto_post:
+                inferred.update(
+                    {
+                        "parse_confidence": float(
+                            role_evidence.get("confidence") or 1.0
+                        ),
+                        "independent_evidence": False,
+                        "mandatory_auto_post": True,
+                        "nominal_blind_role_confirmed": True,
+                        "occupied_blind_role_confirmed": True,
+                        "rotation_confirmed": bool(
+                            "rotation" in str(role_evidence.get("source") or "")
+                        ),
+                        "room_profile": "pokerdom_mtt",
+                        "blind_level_amount": int(amount),
+                        "known_pre_forced_stack": known_stack,
+                        "short_all_in": bool(
+                            known_stack is not None
+                            and int(known_stack) < int(amount)
+                        ),
+                        "blind_role_evidence": role_evidence,
+                        "blind_evidence": {
+                            "state": "derived",
+                            "trusted": True,
+                            "independent_evidence": False,
+                            "source": "pokerdom_mtt_mandatory_auto_post_rule",
+                            "source_roi": None,
+                            "confidence": float(
+                                role_evidence.get("confidence") or 1.0
+                            ),
+                            "nominal_level": int(amount),
+                            "amount_resolved": actual_amount is not None,
+                        },
+                    }
+                )
+            else:
+                inferred["parse_confidence"] = float(
+                    posting_evidence.get("confidence") or 0.0
+                )
+                inferred["independent_evidence"] = True
+                inferred["blind_evidence"] = posting_evidence
+            forced.append(inferred)
+            self._apply_stack_update(hand, inferred)
+            internal["inferred_forced_bets_count"] += 1
+            created_post = True
 
+        if created_post:
+            self._resolve_blind_source_of_truth(hand)
+            # A trusted table post can prove the current nominal level only
+            # after its actual contribution has been applied.  One bounded
+            # follow-up pass then admits the independently proven companion
+            # role; no pass can create a duplicate because actor-seat posts are
+            # checked above.
+            if not _forced_followup:
+                self._infer_forced_bets(hand, _forced_followup=True)
+        if role_conflicts:
+            hand["blind_role_resolution_audit"] = {
+                "authority_order": [
+                    "current_physical_event",
+                    "trusted_current_table_anchor",
+                    "current_structural_companion",
+                    "previous_hand_rotation",
+                ],
+                "conflicts": role_conflicts,
+            }
+        self._refresh_dead_small_blind_evidence(hand)
         forced.sort(key=self._forced_bet_sort_key)
 
     def _reconcile_hand_start_stack_baseline(self, hand: Dict[str, Any]) -> None:
@@ -4491,31 +6418,139 @@ class HandAssembler:
         for event in blind_events:
             event_type = str(event.get("event_type") or "")
             source = dict(event.get("source") or {})
+            evidence = dict(event.get("blind_evidence") or {})
             raw_line = str(source.get("raw_line") or "")
             confidence = float(event.get("parse_confidence") or 0.0)
             amount = _safe_int(event.get("amount"))
-            independent = bool(
+            actor = str(event.get("actor") or event.get("actor_raw") or "")
+            stack_before_blind = _safe_int(event.get("stack_before_action"))
+            stack_after_blind = _safe_int(event.get("stack_after_action"))
+            full_level_post_proven = bool(
                 amount is not None
-                and str(amount) in raw_line
-                and "contextual" not in str(event.get("pattern_name") or "")
+                and stack_before_blind is not None
+                and stack_after_blind is not None
+                and not bool(event.get("stack_update_uncertain"))
+                and int(stack_before_blind) > int(amount)
+                and int(stack_after_blind)
+                == int(stack_before_blind) - int(amount)
+                and int(stack_after_blind) > 0
+            )
+            independent = bool(
+                event.get("independent_evidence")
+                or evidence.get("independent_evidence")
+                or (
+                    _amount_is_explicit_in_text(amount, raw_line)
+                    and "contextual"
+                    not in str(event.get("pattern_name") or "")
+                )
             )
             observations.append(BlindObservation(
                 kind="small_blind" if event_type == "posts_small_blind" else "big_blind",
                 value=amount,
+                evidence_type="actual_post",
                 confidence=confidence,
-                trusted=bool(confidence >= 0.80 and independent and event.get("actor")),
-                source="chat.chat_log",
+                trusted=bool(
+                    evidence.get("trusted")
+                    or (confidence >= 0.80 and independent and event.get("actor"))
+                ),
+                source=str(evidence.get("source") or "chat.chat_log"),
                 raw_text=raw_line,
-                actor=str(event.get("actor") or event.get("actor_raw") or "") or None,
+                actor=actor or None,
                 source_frame_index=_safe_int(source.get("source_frame_index")),
-                source_roi="chat.chat_log",
+                source_roi=str(evidence.get("source_roi") or "chat.chat_log"),
                 independent_evidence=independent,
                 nearby_text=tuple(nearby),
-                metadata={"event_index": source.get("event_index")},
+                metadata={
+                    "event_index": source.get("event_index"),
+                    "stack_before_action": stack_before_blind,
+                    "stack_after_action": stack_after_blind,
+                    "full_level_post_proven": full_level_post_proven,
+                    "full_level_post_proof": (
+                        "known_immediate_pre_blind_stack_and_positive_post_stack"
+                        if full_level_post_proven
+                        else None
+                    ),
+                },
             ))
+        level_observation_present = False
+        for event in list((hand.get("_internal") or {}).get("all_events") or []):
+            if not isinstance(event, dict) or str(
+                event.get("event_type") or ""
+            ).strip().lower() != "blinds_set":
+                continue
+            source = dict(event.get("source") or {})
+            raw_line = str(source.get("raw_line") or "")
+            confidence = float(event.get("parse_confidence") or 0.0)
+            for field, kind in (
+                ("blind_small", "small_blind"),
+                ("blind_big", "big_blind"),
+            ):
+                amount = _safe_int(event.get(field))
+                if amount is None or amount <= 0:
+                    continue
+                independent = bool(
+                    event.get("independent_evidence")
+                    or (
+                        _amount_is_explicit_in_text(amount, raw_line)
+                        and "contextual"
+                        not in str(event.get("pattern_name") or "")
+                    )
+                )
+                observations.append(
+                    BlindObservation(
+                        kind=kind,
+                        value=int(amount),
+                        confidence=confidence,
+                        trusted=bool(
+                            event.get("blind_level_trusted")
+                            or (confidence >= 0.80 and independent)
+                        ),
+                        source="chat.blind_level",
+                        raw_text=raw_line,
+                        source_frame_index=_safe_int(
+                            source.get("source_frame_index")
+                        ),
+                        source_roi="chat.chat_log",
+                        independent_evidence=independent,
+                        nearby_text=tuple(nearby),
+                        metadata={
+                            "event_index": source.get("event_index"),
+                            "level_only": True,
+                        },
+                    )
+                )
+                level_observation_present = True
         if not observations:
             return
-        result = resolve_forced_blinds(observations)
+        result = resolve_forced_blinds(
+            observations,
+            config=(
+                pokerdom_mtt_blind_validation_config()
+                if self._is_pokerdom_mtt_hand(hand)
+                else None
+            ),
+        )
+        evaluated_observations = list(result.get("observations") or [])
+        for event, evaluated in zip(blind_events, evaluated_observations):
+            if not isinstance(evaluated, dict):
+                continue
+            event["blind_evidence"] = {
+                "evidence_type": str(
+                    evaluated.get("evidence_type") or "actual_post"
+                ),
+                "state": str(evaluated.get("state") or "rejected"),
+                "trusted": bool(evaluated.get("trusted")),
+                "valid_level": bool(evaluated.get("valid_level")),
+                "confidence": float(evaluated.get("confidence") or 0.0),
+                "independent_evidence": bool(
+                    evaluated.get("independent_evidence")
+                ),
+                "source": str(evaluated.get("source") or "chat.chat_log"),
+                "source_roi": str(
+                    evaluated.get("source_roi") or "chat.chat_log"
+                ),
+                "reasons": list(evaluated.get("reasons") or []),
+            }
         defensive = [
             dict(event.get("blind_defensive_evidence") or {})
             for event in blind_events
@@ -4557,33 +6592,17 @@ class HandAssembler:
                 })
         if defensive:
             result["parser_rejected_candidates"] = defensive
-        resolved_values = {
-            "posts_small_blind": _safe_int(result.get("small_blind")),
-            "posts_big_blind": _safe_int(result.get("big_blind")),
-        }
-        for event in blind_events:
-            event_type = str(event.get("event_type") or "")
-            resolved = resolved_values.get(event_type)
-            observed = _safe_int(event.get("amount"))
-            if resolved is None or observed == resolved:
-                continue
-            rejected_rows = [
-                row for row in result.get("rejected") or []
-                if row.get("kind") == ("small_blind" if event_type == "posts_small_blind" else "big_blind")
-                and _safe_int(row.get("value")) == observed
-            ]
-            if not rejected_rows:
-                continue
-            event["rejected_amount"] = observed
-            event["amount"] = int(resolved)
-            event["inferred"] = True
-            event["inferred_reason"] = str(result.get("source") or "structural_blind_resolution")
-            event["blind_resolution_state"] = "structurally_inferred"
+        # Resolved values are nominal levels only.  Never rewrite a physical
+        # posting event to match them: a short all-in contribution is factual.
         if result.get("small_blind") is not None:
             hand["blinds"]["small_blind"] = int(result["small_blind"])
         if result.get("big_blind") is not None:
             hand["blinds"]["big_blind"] = int(result["big_blind"])
-        if defensive or result.get("state") != "observed":
+        if (
+            level_observation_present
+            or defensive
+            or result.get("state") != "observed"
+        ):
             hand["blind_resolution"] = result
 
     def _forced_bet_sort_key(self, event: Dict[str, Any]) -> Tuple[int, int, int]:
@@ -4660,6 +6679,15 @@ class HandAssembler:
             disabled_reasons.append("no_confirmed_preflop_actions")
         if any(ev.get("actor_seat") is None for ev in confirmed_active):
             disabled_reasons.append("preflop_actor_seat_missing")
+        if any(
+            _safe_int(ev.get("actor_seat")) is not None
+            and not str(ev.get("actor") or "").strip()
+            for ev in confirmed_active
+        ):
+            # The physical action remains authoritative, but it cannot advance
+            # a player-keyed BettingRound or prove skipped actors until the
+            # independent identity layer resolves its occupant.
+            disabled_reasons.append("seat_bound_identity_unresolved")
 
         inference_info = {
             "enabled": False,
@@ -4728,6 +6756,108 @@ class HandAssembler:
                 all_in.add(actor)
             pointer = self._next_seat(actor_seat, active_seats)
 
+        confirmed_postflop_survivors = {
+            str(event.get("actor") or "")
+            for street in ("flop", "turn", "river")
+            for event in list(hand.get(f"{street}_events") or [])
+            if isinstance(event, dict)
+            and not bool(event.get("inferred"))
+            and str(event.get("actor") or "").strip()
+            and str(
+                event.get("physical_board_street")
+                or (event.get("source") or {}).get("physical_board_street")
+                or ""
+            ).lower()
+            == street
+        }
+        live_after_inference = {
+            str(player)
+            for player in active_players
+            if str(player) not in folded
+        }
+        inferred_gap_folds = [
+            event
+            for event in reconstructed
+            if bool(event.get("inferred"))
+            and str(event.get("event_type") or "") == "folds"
+            and str(event.get("inferred_reason") or "")
+            == "missing_preflop_fold_between_confirmed_active_actions"
+        ]
+        rejected_inferred_folds = [
+            event
+            for event in inferred_gap_folds
+            if str(event.get("actor") or "")
+            in confirmed_postflop_survivors
+        ]
+        directly_rejected_inferred_folds = len(rejected_inferred_folds)
+        remaining_inferred_folds = [
+            event
+            for event in inferred_gap_folds
+            if event not in rejected_inferred_folds
+        ]
+        folded_after_direct_rejection = folded - {
+            str(event.get("actor") or "")
+            for event in rejected_inferred_folds
+        }
+        live_after_direct_rejection = {
+            str(player)
+            for player in active_players
+            if str(player) not in folded_after_direct_rejection
+        }
+        survivors_needed = max(0, 2 - len(live_after_direct_rejection))
+        if (
+            confirmed_postflop_survivors
+            and directly_rejected_inferred_folds == 0
+            and survivors_needed > 0
+            and len(remaining_inferred_folds) == survivors_needed
+        ):
+            # When the exact remaining fold set must all be false to permit a
+            # physically confirmed later street, every member is uniquely
+            # contradicted.  This proof is unavailable once the same rotation
+            # has already produced a fold for a player directly observed on a
+            # later street: that contradiction invalidates the rotation as a
+            # basis for assigning any additional survivor.  If more candidates
+            # exist than survivors needed, identity is likewise ambiguous.
+            rejected_inferred_folds.extend(remaining_inferred_folds)
+        if rejected_inferred_folds:
+            rejected_tokens = {id(event) for event in rejected_inferred_folds}
+            reconstructed = [
+                event for event in reconstructed if id(event) not in rejected_tokens
+            ]
+            rejected_count = len(rejected_inferred_folds)
+            internal["inferred_fold_count"] = max(
+                0,
+                int(internal.get("inferred_fold_count") or 0) - rejected_count,
+            )
+            inference_info["inferred_folds"] = max(
+                0,
+                int(inference_info.get("inferred_folds") or 0) - rejected_count,
+            )
+            folded = {
+                str(event.get("actor") or "")
+                for event in reconstructed
+                if str(event.get("event_type") or "") == "folds"
+                and str(event.get("actor") or "").strip()
+            }
+            inference_info["future_street_constraint"] = {
+                "status": "REJECTED_CONTRADICTED_FOLD_HYPOTHESES",
+                "rejected_inferred_folds": rejected_count,
+                "reason": (
+                    "later_street_actor_directly_proves_own_fold_hypothesis_false"
+                    if directly_rejected_inferred_folds
+                    else "later_street_uniquely_proves_fold_hypothesis_false"
+                ),
+                "confirmed_postflop_survivors": sorted(
+                    confirmed_postflop_survivors
+                ),
+                "live_players_before_rejection": sorted(live_after_inference),
+                "live_players_after_rejection": sorted(
+                    str(player)
+                    for player in active_players
+                    if str(player) not in folded
+                ),
+            }
+
         has_raise = any(str(ev.get("event_type") or "") == "raises_to" for ev in confirmed_active)
         has_flop = bool(hand.get("flop_marker"))
         bb_player = seat_map.get(bb_seat)
@@ -4752,23 +6882,78 @@ class HandAssembler:
         hand["preflop_inference"] = inference_info
 
     def _apply_preflop_legality(self, hand: Dict[str, Any]) -> None:
+        original_events = [
+            dict(event)
+            for event in hand.get("preflop_events") or []
+            if isinstance(event, dict)
+        ]
+        physical_unresolved_tokens: set[str] = set()
+        legality_candidates: List[Dict[str, Any]] = []
+        for index, event in enumerate(original_events):
+            token = f"preflop-legality:{index}"
+            event["_seat_first_legality_token"] = token
+            if (
+                _safe_int(event.get("actor_seat")) is not None
+                and not str(event.get("actor") or "").strip()
+            ):
+                physical_unresolved_tokens.add(token)
+                continue
+            legality_candidates.append(event)
         accepted, report = self._preflop_legality_validator.validate(
-            hand.get("preflop_events") or [],
+            legality_candidates,
             forced_bets=hand.get("forced_bets") or [],
         )
-        hand["preflop_events"] = accepted
+        accepted_by_token = {
+            str(event.get("_seat_first_legality_token") or ""): dict(event)
+            for event in accepted
+            if str(event.get("_seat_first_legality_token") or "")
+        }
+        retained: List[Dict[str, Any]] = []
+        for event in original_events:
+            token = str(event.get("_seat_first_legality_token") or "")
+            if token in physical_unresolved_tokens:
+                row = dict(event)
+                row.update(
+                    {
+                        "legality_status": "UNRESOLVED_IDENTITY",
+                        "state_mutation_applied": False,
+                        "identity_resolution_required": True,
+                        "identity_provenance": str(
+                            row.get("identity_provenance")
+                            or "UNRESOLVED_IDENTITY"
+                        ),
+                    }
+                )
+                row.pop("_seat_first_legality_token", None)
+                retained.append(row)
+                continue
+            accepted_row = accepted_by_token.get(token)
+            if accepted_row is not None:
+                accepted_row.pop("_seat_first_legality_token", None)
+                retained.append(accepted_row)
+        hand["preflop_events"] = retained
+        report = dict(report or {})
+        counters = dict(report.get("counters") or {})
+        counters["seat_bound_identity_unresolved_retained"] = len(
+            physical_unresolved_tokens
+        )
+        counters["seat_bound_identity_unresolved_state_mutations"] = 0
+        report["counters"] = counters
+        report["seat_first_identity_policy"] = (
+            "retain_physical_event_without_betting_state_mutation"
+        )
         hand["preflop_legality"] = report
         if report.get("has_conflicts"):
             hand["confidence_flags"]["unresolved_hand_transition"] = True
         internal = hand["_internal"]
         internal["folded_players"] = {
             str(event.get("actor"))
-            for event in accepted
+            for event in retained
             if event.get("event_type") == "folds" and str(event.get("actor") or "")
         }
         internal["all_in_players"] = {
             str(event.get("actor"))
-            for event in accepted
+            for event in retained
             if event.get("event_type") == "is_all_in" and str(event.get("actor") or "")
         }
         self._rebuild_stack_ledger(hand)
@@ -5545,6 +7730,9 @@ class HandAssembler:
                         "canonical_hands_created_from_epoch_transition",
                         "legacy_implicit_hands_created",
                         "forced_bet_replays_inside_epoch",
+                        "boundary_unresolved_events",
+                        "legacy_fallback_attempted",
+                        "legacy_fallback_promoted_to_authority",
                     )
                 },
                 "epoch_to_hand": dict(authoritative_epoch_hands or {}),

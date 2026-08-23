@@ -9,6 +9,7 @@ from app.roi.manual_table_roi import (
     save_manual_table_roi,
     validate_action_bet_rois,
 )
+from app.roi.manual_seat_roi import load_manual_seat_roi
 from scripts.manual_roi_editor import build_targets
 
 
@@ -38,10 +39,12 @@ def test_all_eight_action_bet_fields_round_trip_and_preserve_existing(tmp_path) 
     for seat in range(1, 9):
         assert raw["seats"][f"seat{seat}"]["action_bet"] == list(seats[seat]["action_bet"])
         assert zones[seat]["action_bet"] == seats[seat]["action_bet"]
+        assert zones[seat]["cards_shown"] == seats[seat]["shown_cards"]
         assert loaded["seats"][seat]["nick"] == seats[seat]["nick"]
         assert loaded["seats"][seat]["stack"] == seats[seat]["stack"]
         assert loaded["seats"][seat]["shown_cards"] == seats[seat]["shown_cards"]
     assert loaded["global"]["board_flop"] == (500, 400, 800, 500)
+    assert load_manual_seat_roi(path)[1]["cards_shown"] == seats[1]["shown_cards"]
 
 
 def test_old_config_without_action_bet_remains_compatible(tmp_path) -> None:

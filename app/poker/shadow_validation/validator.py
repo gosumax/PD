@@ -6,6 +6,12 @@ from collections import Counter
 from copy import deepcopy
 from typing import Any, Iterable, Mapping, Sequence
 
+from app.poker.canonical_hand_start import (
+    canonical_forced_bets,
+    canonical_monetary_start_stacks,
+    get_canonical_hand_start_state,
+)
+
 from .archetypes import GRAMMAR_FAMILIES, match_grammar_family
 from .betting import BETTING_STREETS, BettingRound, ContributionLedger
 from .lexicon import LexiconContext, PokerDomLexicon
@@ -104,6 +110,17 @@ def _reconstructed(event: Mapping[str, Any]) -> str:
 
 
 def _canonical_events(hand: Mapping[str, Any]) -> list[dict[str, Any]]:
+    canonical_forced = canonical_forced_bets(hand)
+
+    def with_canonical_forced(events: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+        non_forced = [
+            deepcopy(dict(event))
+            for event in events
+            if str(event.get("event_type") or "").strip().lower()
+            not in {"posts_ante", "posts_small_blind", "posts_big_blind"}
+        ]
+        return canonical_forced + non_forced
+
     hh_rows = hand.get("hh_like_canonical_order")
     if isinstance(hh_rows, list):
         events = [
@@ -114,7 +131,7 @@ def _canonical_events(hand: Mapping[str, Any]) -> list[dict[str, Any]]:
             and str((row.get("event") or {}).get("event_type") or "").strip()
         ]
         if events:
-            return events
+            return with_canonical_forced(events)
 
     collections: list[Iterable[Any]] = [
         hand.get("forced_bets") or [],
@@ -135,10 +152,20 @@ def _canonical_events(hand: Mapping[str, Any]) -> list[dict[str, Any]]:
         for event in collection
         if isinstance(event, Mapping)
     ]
-    return sorted(events, key=lambda event: _event_ref(event, 10**9))
+    return with_canonical_forced(
+        sorted(events, key=lambda event: _event_ref(event, 10**9))
+    )
 
 
 def _participants(hand: Mapping[str, Any], events: Sequence[Mapping[str, Any]]) -> tuple[str, ...]:
+    canonical = get_canonical_hand_start_state(hand)
+    canonical_players = [
+        str(player).strip()
+        for player in canonical.get("players") or []
+        if str(player or "").strip()
+    ]
+    if canonical_players:
+        return tuple(dict.fromkeys(canonical_players))
     active = [
         str(player).strip()
         for player in hand.get("active_players_at_hand_start") or []
@@ -167,15 +194,7 @@ def _participants(hand: Mapping[str, Any], events: Sequence[Mapping[str, Any]]) 
 
 
 def _starting_stacks(hand: Mapping[str, Any]) -> dict[str, int | None]:
-    value = hand.get("starting_stacks") or {}
-    if not isinstance(value, Mapping):
-        return {}
-    result: dict[str, int | None] = {}
-    for actor, amount in value.items():
-        if isinstance(amount, Mapping):
-            amount = amount.get("amount") or amount.get("stack") or amount.get("value")
-        result[str(actor)] = _safe_int(amount)
-    return result
+    return canonical_monetary_start_stacks(hand)
 
 
 def _cards(event: Mapping[str, Any]) -> list[str]:
@@ -199,6 +218,7 @@ class ShadowPokerValidator:
 
     def validate_hand(self, hand: Mapping[str, Any]) -> dict[str, Any]:
         original = deepcopy(dict(hand))
+        canonical_start = get_canonical_hand_start_state(original)
         events = _canonical_events(original)
         players = _participants(original, events)
         if len(players) < 2:
@@ -208,35 +228,31 @@ class ShadowPokerValidator:
             )
         seat_map = {
             int(seat): str(name)
-            for seat, name in dict(original.get("seat_map") or {}).items()
+            for seat, name in dict(
+                canonical_start.get("seat_to_player") or {}
+            ).items()
             if _safe_int(seat) is not None and str(name or "").strip()
         }
-        active = set(original.get("active_players_at_hand_start") or players)
+        active = set(canonical_start.get("active_players") or players)
         active_seats = sorted(seat for seat, name in seat_map.items() if name in active)
-        sb_seat = next(
-            (
-                _safe_int(row.get("actor_seat"))
-                for row in original.get("forced_bets") or []
-                if row.get("event_type") == "posts_small_blind"
-            ),
-            None,
+        sb_seat = _safe_int(
+            (canonical_start.get("small_blind") or {}).get("seat")
         )
-        bb_seat = next(
-            (
-                _safe_int(row.get("actor_seat"))
-                for row in original.get("forced_bets") or []
-                if row.get("event_type") == "posts_big_blind"
-            ),
-            None,
+        bb_seat = _safe_int(
+            (canonical_start.get("big_blind") or {}).get("seat")
         )
-        button_seat = _safe_int(original.get("button_seat"))
-        if button_seat is None:
-            button_seat = _derive_button_seat(active_seats, sb_seat)
+        button_seat = _safe_int(canonical_start.get("button_seat"))
         action_orders: dict[str, list[str]] = {}
         if bb_seat is not None:
-            action_orders["preflop"] = [seat_map[s] for s in _clockwise_after(bb_seat, active_seats)]
+            action_orders["preflop"] = list(
+                (canonical_start.get("positions") or {}).get("preflop_order")
+                or [seat_map[s] for s in _clockwise_after(bb_seat, active_seats)]
+            )
         if button_seat is not None:
-            postflop = [seat_map[s] for s in _clockwise_after(button_seat, active_seats)]
+            postflop = list(
+                (canonical_start.get("positions") or {}).get("postflop_order")
+                or [seat_map[s] for s in _clockwise_after(button_seat, active_seats)]
+            )
             for street in ("flop", "turn", "river"):
                 action_orders[street] = list(postflop)
 
@@ -552,7 +568,19 @@ class ShadowPokerValidator:
                         }
                     )
                 else:
-                    validation = ledger.validate_return(actor, amount, current_street)
+                    # Settlement rows can be emitted after a later board marker
+                    # while still returning chips from the preceding betting
+                    # street.  The canonical event street is therefore the
+                    # accounting authority; ``current_street`` is only a
+                    # fallback for legacy rows that do not carry one.
+                    event_street = str(event.get("street") or "").strip().lower()
+                    return_street = (
+                        event_street
+                        if event_street in BETTING_STREETS
+                        else current_street
+                    )
+                    validation = ledger.validate_return(actor, amount, return_street)
+                    row["return_validation_street"] = return_street
                     row["return_validation"] = validation
                     if validation["supported"]:
                         row["validation_evidence"].append("uncalled_return_matches_unmatched_contribution")

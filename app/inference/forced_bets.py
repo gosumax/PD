@@ -56,20 +56,30 @@ def _append_ambiguous_forced_note(
     update_hand_inference_state(state, event)
 
 
-def _derive_sb_from_bb(state: HandInferenceState) -> bool:
+def _derive_sb_from_bb(
+    state: HandInferenceState,
+    *,
+    confirmed_blind_ratio: tuple[int, int] | None,
+) -> bool:
     if state.bb_amount is None or state.sb_amount is not None:
         return False
+    if not confirmed_blind_ratio:
+        return False
+    sb_units, bb_units = map(int, confirmed_blind_ratio)
+    if sb_units <= 0 or bb_units <= 0:
+        return False
     bb = int(state.bb_amount)
-    if bb <= 0 or bb % 2 != 0:
+    numerator = bb * sb_units
+    if bb <= 0 or numerator % bb_units != 0:
         _append_ambiguous_forced_note(
             state,
             issue="cannot_derive_sb_from_bb",
             reason_code=ReasonCode.FORCED_GUARDRAIL_SB_BB_RATIO_INVALID,
-            details={"bb_amount": bb},
+            details={"bb_amount": bb, "confirmed_blind_ratio": [sb_units, bb_units]},
         )
         return False
 
-    state.sb_amount = bb // 2
+    state.sb_amount = numerator // bb_units
     set_field_confidence(
         state,
         "sb_amount",
@@ -93,20 +103,30 @@ def _derive_sb_from_bb(state: HandInferenceState) -> bool:
     return True
 
 
-def _derive_bb_from_sb(state: HandInferenceState) -> bool:
+def _derive_bb_from_sb(
+    state: HandInferenceState,
+    *,
+    confirmed_blind_ratio: tuple[int, int] | None,
+) -> bool:
     if state.sb_amount is None or state.bb_amount is not None:
         return False
+    if not confirmed_blind_ratio:
+        return False
+    sb_units, bb_units = map(int, confirmed_blind_ratio)
+    if sb_units <= 0 or bb_units <= 0:
+        return False
     sb = int(state.sb_amount)
-    if sb <= 0:
+    numerator = sb * bb_units
+    if sb <= 0 or numerator % sb_units != 0:
         _append_ambiguous_forced_note(
             state,
             issue="cannot_derive_bb_from_sb",
             reason_code=ReasonCode.FORCED_GUARDRAIL_SB_BB_RATIO_INVALID,
-            details={"sb_amount": sb},
+            details={"sb_amount": sb, "confirmed_blind_ratio": [sb_units, bb_units]},
         )
         return False
 
-    state.bb_amount = sb * 2
+    state.bb_amount = numerator // sb_units
     set_field_confidence(
         state,
         "bb_amount",
@@ -193,6 +213,9 @@ def infer_forced_bets(
     state: HandInferenceState,
     *,
     max_reasonable_ante: int = DEFAULT_MAX_REASONABLE_ANTE,
+    confirmed_blind_ratio: tuple[int, int] | None = None,
+    allow_personal_ante_events: bool = False,
+    diagnostic_only: bool = False,
 ) -> Dict[str, Any]:
     """Run step-3 forced-bet inference on state.
 
@@ -210,15 +233,29 @@ def infer_forced_bets(
         "active_player_count_derived": False,
         "forced_blind_events_added": 0,
         "forced_ante_events_added": 0,
+        "unattributed_ante_preserved": False,
+        "confirmed_blind_ratio": (
+            list(confirmed_blind_ratio) if confirmed_blind_ratio else None
+        ),
+        "diagnostic_only": bool(diagnostic_only),
         "ambiguous_flags": [],
     }
+
+    if diagnostic_only:
+        report["canonical_start_state_locked"] = True
+        report["late_state_rewrite_allowed"] = False
+        return report
 
     if state.active_player_count is None and state.active_seats:
         state.active_player_count = len(state.active_seats)
 
-    if _derive_sb_from_bb(state):
+    if _derive_sb_from_bb(
+        state, confirmed_blind_ratio=confirmed_blind_ratio
+    ):
         report["sb_derived"] = True
-    if _derive_bb_from_sb(state):
+    if _derive_bb_from_sb(
+        state, confirmed_blind_ratio=confirmed_blind_ratio
+    ):
         report["bb_derived"] = True
     report["forced_blind_events_added"] = _ensure_forced_blind_events(state)
 
@@ -321,7 +358,18 @@ def infer_forced_bets(
                     )
                     report["ambiguous_flags"].append("forced_math_inconsistent")
 
-    if state.ante_amount is not None and int(state.ante_amount) > 0:
+    if (
+        state.ante_amount is not None
+        and int(state.ante_amount) > 0
+        and not allow_personal_ante_events
+    ):
+        report["unattributed_ante_preserved"] = True
+
+    if (
+        state.ante_amount is not None
+        and int(state.ante_amount) > 0
+        and allow_personal_ante_events
+    ):
         active_seats = _active_seats_for_forced_part(state)
         if not active_seats:
             _append_ambiguous_forced_note(

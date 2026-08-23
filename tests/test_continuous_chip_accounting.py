@@ -227,6 +227,36 @@ def test_uncalled_return_increases_stack_and_reduces_effective_contribution() ->
     assert player["current_stack"] == 90_000
 
 
+def test_uncalled_return_uses_its_source_street_after_later_board_marker() -> None:
+    rows = [
+        event(1, "posts_big_blind", actor="B", amount=100),
+        event(2, "raises_to", actor="A", amount=300),
+        event(3, "folds", actor="B"),
+        # Settlement is tail-sorted in the production projection, so a board
+        # marker can precede a return that still belongs to preflop.
+        event(4, "street_flop", street="flop"),
+        event(5, "uncalled_bet_returned", actor="A", amount=200, street="preflop"),
+    ]
+
+    report = ContinuousChipAccountingEngine().analyze_hand(
+        hand("return-after-marker", {"A": 1_000, "B": 1_000}, rows),
+        completed=False,
+    )
+
+    returned = next(
+        row for row in report["events"]
+        if row["semantic_type"] == SemanticType.UNCALLED_RETURN.value
+    )
+    assert returned["formal_status"] == ValidationStatus.SUPPORTED.value
+    assert returned["applied_delta"] == 200
+    assert report["accounting"]["total_returns"] == 200
+    assert report["players"]["A"]["current_stack"] == 900
+    assert not any(
+        row["code"] == "uncalled_return_mismatch"
+        for row in report["diagnostics"]
+    )
+
+
 def test_full_river_bet_can_be_returned() -> None:
     rows = [
         event(1, "posts_big_blind", actor="B", amount=100),
@@ -937,6 +967,93 @@ def test_shadow_math_never_mutates_canonical_production_hand() -> None:
     assert report["raw_canonical_production_unchanged"] is True
     assert report["production_mutation"] is False
     assert report["gpt_api_calls"] == 0
+
+
+def test_open_round_pot_mismatch_is_weak_not_confirmed_math_contradiction() -> None:
+    source = hand(
+        "open-pot",
+        {"A": 1_000, "B": 1_000},
+        [
+            event(1, "posts_small_blind", actor="A", amount=50),
+            event(2, "posts_big_blind", actor="B", amount=100),
+        ],
+    )
+    source["pot_observations"] = [{
+        "street": "preflop",
+        "source_frame_index": 60,
+        "pot_top_observed_chips": 900,
+        "pot_top_confidence": .95,
+        "pot_center_observed_chips": 900,
+        "pot_center_confidence": .95,
+        "betting_round_closed": False,
+    }]
+
+    report = ContinuousChipAccountingEngine().analyze_hand(source, completed=False)
+
+    assert report["pot_reconciliations"][0]["pot_reconciliation_status"] == "CONTRADICTED"
+    assert report["math_status"] == MathStatus.MATH_WEAK.value
+    assert any(
+        row["code"] == "OPEN_ROUND_POT_COMPARISON_DEFERRED"
+        and row["status"] == ValidationStatus.WEAK.value
+        for row in report["diagnostics"]
+    )
+    assert not any(
+        row["status"] == ValidationStatus.CONTRADICTED.value
+        for row in report["diagnostics"]
+    )
+
+
+def test_closed_pot_below_retained_ledger_keeps_missing_return_unresolved() -> None:
+    source = hand(
+        "closed-pot-missing-return",
+        {"A": 1_000, "B": 1_000},
+        [
+            event(1, "posts_small_blind", actor="A", amount=50),
+            event(2, "posts_big_blind", actor="B", amount=100),
+            event(3, "street_flop", street="flop", frame=60),
+        ],
+    )
+    source["pot_observations"] = [{
+        "street": "preflop",
+        "source_frame_index": 80,
+        "pot_top_observed_chips": 100,
+        "pot_top_confidence": .95,
+        "pot_center_observed_chips": 100,
+        "pot_center_confidence": .95,
+        "betting_round_closed": True,
+    }]
+
+    report = ContinuousChipAccountingEngine().analyze_hand(source, completed=False)
+
+    assert report["pot_reconciliations"][0]["pot_reconciliation_status"] == "CONTRADICTED"
+    assert report["math_status"] == MathStatus.MATH_WEAK.value
+    assert any(
+        row["code"] == "POT_BELOW_LEDGER_MISSING_RETURN_UNRESOLVED"
+        and row["status"] == ValidationStatus.WEAK.value
+        for row in report["diagnostics"]
+    )
+
+
+def test_unattributed_ante_pool_is_included_in_main_pot_slice() -> None:
+    source = hand(
+        "central-ante-pool",
+        {"A": 1_000, "B": 1_000},
+        [
+            event(1, "posts_small_blind", actor="A", amount=50),
+            event(2, "posts_big_blind", actor="B", amount=100),
+            event(3, "calls", actor="A", amount=50),
+            event(4, "collected_main_pot", actor="B", amount=400),
+        ],
+        closed=True,
+    )
+    source["starting_stack_normalization"] = {"displayed_ante_pool": 200}
+
+    report = ContinuousChipAccountingEngine().analyze_hand(source, completed=True)
+
+    assert report["ante_pool"]["ante_unattributed_chips"] == 200
+    assert report["accounting"]["net_pot"] == 400
+    assert report["accounting"]["pots"][0]["amount"] == 400
+    assert report["math_status"] == MathStatus.MATH_CLOSED.value
 
 
 def test_first_hand_math_rejects_nonterminal_snapshot_initialization() -> None:

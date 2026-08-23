@@ -9,6 +9,7 @@ from app.models.frame_record import (
     FrameResult,
     SeatInfo,
     ShowdownOverlayObservation,
+    TableContext,
 )
 from app.parsers.frame_parser import FrameParser
 from app.ocr.ocr_engine import OCRResult
@@ -225,6 +226,79 @@ def test_unconfirmed_card_assets_never_become_shown_cards() -> None:
     assert observation.cards_confirmed is False
     assert result.seats[0].cards_visible is not True
     assert result.shown_cards == []
+
+
+def test_overlay_target_reads_fixed_card_roi_even_when_occlusion_omits_seat_row() -> None:
+    cards = iter((CardMatch("Ac", .94), CardMatch("9c", .95)))
+    parser = FrameParser.__new__(FrameParser)
+    parser.roi_template = SimpleNamespace(
+        get_all_seat_zones=lambda _seat_no: {"cards_shown": object()}
+    )
+    parser._crop_roi = lambda _image, _zone: np.full((60, 120, 3), 220, np.uint8)
+    parser.visual_card_state = VisualCardState(lambda _crop: next(cards))
+    observation = _observation()
+    parser._showdown_overlay_current = {
+        2: {
+            "reading": SimpleNamespace(state=ShowdownOverlayState.SHOWING),
+            "observation": observation,
+        }
+    }
+    parser._chat_state = {"known_nicks_map": {2: "FullCanonicalPlayer"}}
+    parser._current_frame_index = 100
+    result = FrameResult(seats=[], showdown_overlays=[observation])
+
+    parser._parse_shown_cards(np.zeros((1, 1, 3), np.uint8), result)
+
+    assert observation.cards_read_triggered is True
+    assert observation.cards_confirmed is True
+    assert result.shown_cards[0].seat_no == 2
+    assert result.shown_cards[0].player == "FullCanonicalPlayer"
+    assert result.shown_cards[0].cards_parsed == ["Ac", "9c"]
+
+
+def test_result_sweep_reads_other_survivor_when_only_one_overlay_row_exists() -> None:
+    cards = iter((CardMatch("Ac", .94), CardMatch("9c", .95), CardMatch("As", .96), CardMatch("Jd", .93)))
+    parser = FrameParser.__new__(FrameParser)
+    parser.roi_template = SimpleNamespace(
+        seats=[{"seat_no": 2}, {"seat_no": 5}],
+        get_all_seat_zones=lambda _seat_no: {"cards_shown": object()},
+    )
+    parser._crop_roi = lambda _image, _zone: np.full((60, 120, 3), 220, np.uint8)
+    parser.visual_card_state = VisualCardState(lambda _crop: next(cards))
+    observation = _observation()
+    observation.seat_no = 5
+    parser._showdown_overlay_current = {
+        5: {
+            "reading": SimpleNamespace(state=ShowdownOverlayState.SHOWING),
+            "observation": observation,
+        }
+    }
+    parser._chat_state = {"known_nicks_map": {2: "filnv", 5: "aleshka314917"}}
+    parser._current_frame_index = 100
+    result = FrameResult(
+        seats=[SeatInfo(seat_no=5, nick="aleshka314917")],
+        showdown_overlays=[observation],
+        table_context=TableContext(
+            chat_events=[{
+                # A repeated chat-window row must not discard physical card
+                # evidence before epoch-aware enrichment can classify it.
+                "event_type": "folds",
+                "actor": "filnv",
+            }, {
+                "event_type": "collected_main_pot",
+                "actor": "filnv",
+                "amount": 100,
+            }]
+        ),
+    )
+
+    parser._parse_shown_cards(np.zeros((1, 1, 3), np.uint8), result)
+
+    shown = {row.seat_no: row for row in result.shown_cards}
+    assert shown[2].player == "filnv"
+    assert shown[2].cards_parsed == ["Ac", "9c"]
+    assert shown[2].trigger == "showdown_result_sweep"
+    assert shown[5].cards_parsed == ["As", "Jd"]
 
 
 def test_winner_visual_evidence_alone_cannot_create_or_mutate_ledger() -> None:
